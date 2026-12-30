@@ -1,24 +1,29 @@
 #!/bin/zsh
-# 编译并安装“小智”。装完需要退出登录一次，再到系统设置里添加。
+# 编译、签名并把“小智”安装到全系统。安装时系统会弹出密码框。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_SRC="$ROOT/macos/build/小智.app"
-DEST="$HOME/Library/Input Methods/小智.app"
+DEST="/Library/Input Methods/小智.app"
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 "$ROOT/macos/build.sh"
 
-mkdir -p "$HOME/Library/Input Methods"
 pkill -x Xiaozhi 2>/dev/null || true
-rm -rf "$HOME/Library/Input Methods/PinyinIME.app" "$DEST"
-cp -R "$APP_SRC" "$DEST"
 
-# 编译目录里的副本和已安装的包标识相同，注销并删掉，免得系统认错位置。
-"$LSREGISTER" -u "$APP_SRC" 2>/dev/null || true
-"$LSREGISTER" -u "$ROOT/macos/build/PinyinIME.app" 2>/dev/null || true
-rm -rf "$APP_SRC"
+osascript - "$APP_SRC" "$DEST" <<'OSA'
+on run argv
+  set src to quoted form of item 1 of argv
+  set dst to quoted form of item 2 of argv
+  do shell script "rm -rf " & dst & " && ditto " & src & " " & dst & " && chown -R root:wheel " & dst with prompt "安装“小智”输入法到全系统。" with administrator privileges
+end run
+OSA
 
-# 用系统接口登记已安装的包。
+# 删掉只装给当前用户的旧副本，以及编译目录里标识相同的副本。
+for old in "$HOME/Library/Input Methods/小智.app" "$HOME/Library/Input Methods/PinyinIME.app" "$APP_SRC"; do
+  "$LSREGISTER" -u "$old" 2>/dev/null || true
+  rm -rf "$old"
+done
+
 swift - "$DEST" <<'SWIFT'
 import Carbon
 import Foundation
@@ -29,4 +34,4 @@ exit(status == noErr ? 0 : 1)
 SWIFT
 
 killall TextInputMenuAgent 2>/dev/null || true
-echo "已安装 小智。请退出登录再进来，然后到 系统设置 → 键盘 → 输入法 → 编辑 → 添加 → 简体中文 里选择小智。"
+echo "已安装到 $DEST。到 系统设置 → 键盘 → 输入法 → 编辑 → 添加 → 简体中文 里选择小智。"

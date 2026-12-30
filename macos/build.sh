@@ -51,5 +51,17 @@ swiftc -O \
   "$ROOT/macos/CandidatePanel.swift" \
   -o "$APP/Contents/MacOS/Xiaozhi"
 
-codesign --force --deep -s - "$APP"
+# 签名证书优先级：Developer ID Application > Apple Development > 本地临时签名。
+find_identity() {
+  security find-identity -v -p codesigning | awk -F'"' -v kind="$1" 'index($2, kind) == 1 {print $2; exit}'
+}
+IDENTITY="${SIGN_IDENTITY:-$(find_identity 'Developer ID Application')}"
+IDENTITY="${IDENTITY:-$(find_identity 'Apple Development')}"
+if [[ -n "$IDENTITY" ]]; then
+  codesign --force --options runtime --timestamp -s "$IDENTITY" "$APP"
+  echo "签名：$IDENTITY"
+else
+  codesign --force -s - "$APP"
+  echo "签名：本地临时签名（钥匙串里没有可用的开发者证书）"
+fi
 echo "built $APP"
