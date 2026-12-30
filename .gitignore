@@ -1,0 +1,11 @@
+.venv/
+**/target/
+**/build/
+**/__pycache__/
+*.pyc
+.DS_Store
+*.err
+bench/songyan_cli
+.idea/
+.vscode/
+.git.nested-bak/

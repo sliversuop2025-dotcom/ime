@@ -1,0 +1,149 @@
+{
+  "format": "vimeml_inference_bundle_zh_v3_v1",
+  "status": "complete",
+  "architecture": "tiny_gpt_zh_v3",
+  "release_name": "vimeml-zh-v3-20m",
+  "arm": "w6_m9_d384_s2",
+  "precision": "fp32",
+  "parameter_count": 17776896,
+  "vocab_size": 12288,
+  "context_length": 128,
+  "d_model": 384,
+  "d_emb": 384,
+  "n_heads": 6,
+  "n_kv_heads": 1,
+  "head_dim": 64,
+  "n_layers": 9,
+  "layer_kinds": [
+    "attn",
+    "attn",
+    "attn",
+    "attn",
+    "attn",
+    "attn",
+    "attn",
+    "attn",
+    "attn"
+  ],
+  "kv_sources": [
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1
+  ],
+  "conv_kernel": 5,
+  "qkv_conv_kernel": 0,
+  "kv_cache_layers": 9,
+  "conv_layers": 0,
+  "cache_shape": [
+    9,
+    1,
+    1,
+    128,
+    64
+  ],
+  "v3_state_shape": {
+    "kv_layers": 9,
+    "kv_heads": 1,
+    "head_dim": 64,
+    "conv_layers": 0,
+    "conv_window": 0,
+    "d_model": 384,
+    "has_qkv_conv": false,
+    "attn_layers": 9,
+    "qkv_window": 0,
+    "qkv_width": 512,
+    "vocab": 12288,
+    "context": 128
+  },
+  "special_ids": {
+    "pad": 0,
+    "unk": 1,
+    "bos": 2,
+    "eos": 3
+  },
+  "reserved_ids": {},
+  "source_checkpoint_sha256": "52b44967d918e736a5ec9f5fbcce4b7de55d5c1c5f9bcc5af95f20636ea71e30",
+  "checkpoint_sha256": "52b44967d918e736a5ec9f5fbcce4b7de55d5c1c5f9bcc5af95f20636ea71e30",
+  "checkpoint_step": 4000,
+  "posttraining": {
+    "stage": "zh-pinyin-s1",
+    "inc_arm": "v3-w6_m9_d384_s2-inc",
+    "inc_mode": "kl",
+    "cont_id": 37,
+    "inc_config": {
+      "out_arm": "v3-w6_m9_d384_s2-inc",
+      "source_ckpt": "artifacts/models/v3-w6_m9_d384_s2-rsp05/final.pt",
+      "mode": "kl",
+      "out_dir": "artifacts/models/v3-w6_m9_d384_s2-inc",
+      "pool": "outputs/v3-inc-inputs/aligned_pool.pkl",
+      "max_steps": 4000,
+      "warmup_steps": 200,
+      "lr": 1.2e-05,
+      "min_lr": 3e-06,
+      "batch_inc": 128,
+      "weight_inc": 0.15,
+      "kl_weight": 0.5,
+      "cont_share": 0.5,
+      "simpo_weight": 0.2,
+      "simpo_beta": 2.0,
+      "simpo_gamma": 0.3,
+      "simpo_max_pairs": 24,
+      "rerank_weight": 0.25,
+      "rerank_temp": 2.0,
+      "rerank_lam": 1.6,
+      "rerank_groups": 16,
+      "rerank_cands": 4,
+      "seed": 20261222,
+      "num_workers": 2,
+      "device": "cuda",
+      "log_every": 200,
+      "save_every": 1000
+    }
+  },
+  "training_signatures": {
+    "inc_source_sha256": "bf43955d663a467d58c29b15996df8938d0a0b57e9154a2e0faac3db860b3ae1"
+  },
+  "tokenizer_identity": {
+    "tokenizer_model_sha256": "68bd37c45bcb018b32b2eef5b241561ab5b6dc1b77c1c3aadcc1b41c4bf47e5a",
+    "vocab_size": 12288,
+    "special_ids": {
+      "pad": 0,
+      "unk": 1,
+      "bos": 2,
+      "eos": 3
+    }
+  },
+  "tied_lm_head": true,
+  "files": {
+    "config.json": {
+      "bytes": 554,
+      "sha256": "561d7ca7864831fd76a5fd7c966446d0e85f77dd0bfa2d7880a5ad9d4b8b451a"
+    },
+    "tokenizer.model": {
+      "bytes": 166759,
+      "sha256": "68bd37c45bcb018b32b2eef5b241561ab5b6dc1b77c1c3aadcc1b41c4bf47e5a"
+    },
+    "weights.pt": {
+      "bytes": 71129733,
+      "sha256": "0a44cdfd4e68f9eb284bceea3548fe68d9d9e2beab92ef4db24273ffd5f766c3"
+    }
+  },
+  "environment": {
+    "python": "3.12.15",
+    "platform": "Linux-5.15.0-191-generic-x86_64-with-glibc2.35",
+    "machine": "x86_64",
+    "packages": {
+      "torch": "2.7.0+cu128",
+      "numpy": "2.2.6",
+      "sentencepiece": "0.2.2",
+      "coremltools": null
+    }
+  },
+  "policy": "Unique FP32 deployed inference weights (MTP stripped, tied lm_head stored once); no optimizer/RNG."
+}

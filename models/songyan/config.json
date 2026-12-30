@@ -1,0 +1,20 @@
+{
+  "vocab_size": 8608,
+  "d_model": 384,
+  "n_layers": 16,
+  "n_heads": 6,
+  "n_kv_heads": 2,
+  "d_ff": 1152,
+  "max_seq_len": 256,
+  "rope_theta": 10000.0,
+  "rms_norm_eps": 1e-05,
+  "tie_word_embeddings": true,
+  "dropout": 0.0,
+  "use_conv1d": true,
+  "conv_kernel": 3,
+  "use_qk_norm": true,
+  "use_qat_int4": true,
+  "qat_group_size": 32,
+  "use_mtp": true,
+  "use_value_residual": true
+}

@@ -1,0 +1,496 @@
+//! 知意 Feather 模型的整句解码：组合编码器跑一次，解码器按 beam 逐 token 写出句子，
+//! 每一步只允许写出与当前音节读音相符的字。可选地用同一个解码器当语言模型重排。
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{Result, anyhow};
+use ort::session::Session;
+use ort::value::Tensor;
+
+use crate::segment::Unit;
+use crate::vocab::{BOS, EOS, MASK, Vocab};
+
+const COMP_CTX: usize = 160;
+const LM_CTX: usize = 128;
+const COMP_T: usize = 21;
+const LM_WEIGHT: f32 = 0.5;
+const LAYERS: usize = 4;
+const HEADS: usize = 6;
+const HEAD_DIM: usize = 64;
+const SLOT_DIM: usize = 384;
+
+pub struct Model {
+    session: Session,
+    pub vocab: Arc<Vocab>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Sentence {
+    pub text: String,
+    pub score: f32,
+}
+
+/// 一次解码用到的编码器输出。
+struct Memory {
+    cross_k: Vec<f32>,
+    cross_v: Vec<f32>,
+    cross_mask: Vec<bool>,
+    t: usize,
+    slots: Vec<f32>,
+    slot_pos: Vec<usize>,
+    last: usize,
+}
+
+#[derive(Clone)]
+struct Beam {
+    score: f32,
+    tokens: Vec<i64>,
+    chars: usize,
+    row: usize,
+}
+
+/// 解码器的自注意力缓存，行序与产生它的 beam 一致。
+struct Past {
+    k: Vec<f32>,
+    v: Vec<f32>,
+    mask: Vec<bool>,
+    len: usize,
+    rows: usize,
+}
+
+pub type Cancel<'a> = Option<(&'a AtomicU64, u64)>;
+
+fn ort_err<R>(e: ort::Error<R>) -> anyhow::Error {
+    anyhow!("onnxruntime: {}", e.message())
+}
+
+fn tensor_f32(shape: Vec<usize>, data: Vec<f32>) -> Result<Tensor<f32>> {
+    Tensor::from_array((shape, data)).map_err(ort_err)
+}
+
+fn tensor_i64(shape: Vec<usize>, data: Vec<i64>) -> Result<Tensor<i64>> {
+    Tensor::from_array((shape, data)).map_err(ort_err)
+}
+
+fn tensor_bool(shape: Vec<usize>, data: Vec<bool>) -> Result<Tensor<bool>> {
+    Tensor::from_array((shape, data)).map_err(ort_err)
+}
+
+fn scalar_bool(v: bool) -> Result<Tensor<bool>> {
+    Tensor::from_array((Vec::<usize>::new(), vec![v])).map_err(ort_err)
+}
+
+fn cancelled(cancel: Cancel) -> bool {
+    matches!(cancel, Some((flag, generation)) if flag.load(Ordering::Relaxed) != generation)
+}
+
+fn log_softmax(logits: &[f32]) -> Vec<f32> {
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let sum: f32 = logits.iter().map(|&x| (x - max).exp()).sum();
+    let log_sum = max + sum.ln();
+    logits.iter().map(|&x| x - log_sum).collect()
+}
+
+fn log_add(a: f32, b: f32) -> f32 {
+    let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+    if lo <= -1e9 { hi } else { hi + (lo - hi).exp().ln_1p() }
+}
+
+impl Model {
+    pub fn load(dir: &Path, threads: usize) -> Result<Self> {
+        let vocab = Arc::new(Vocab::load(dir)?);
+        // 进程里只能有一个 ONNX Runtime 环境，多次加载模型时共用。
+        static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
+        let env = ENV.get_or_init(|| ort::environment::init().build().expect("onnxruntime environment"));
+        let session = Session::builder(env)
+            .map_err(ort_err)?
+            .with_intra_threads(threads)
+            .map_err(ort_err)?
+            .commit_from_file(dir.join("laya.feather.onnx"))
+            .map_err(ort_err)?;
+        Ok(Self { session, vocab })
+    }
+
+    /// 整句候选，最好的在前。`rerank` 为真时再按语言模型得分重排。
+    pub fn compose(
+        &mut self,
+        context: &str,
+        units: &[Unit],
+        beam: usize,
+        k: usize,
+        rerank: bool,
+        cancel: Cancel,
+    ) -> Result<Vec<Sentence>> {
+        if units.is_empty() || units.len() > self.vocab.max_slots {
+            return Ok(Vec::new());
+        }
+        self.compose_forced(context, units, beam, k, rerank, cancel, None)
+    }
+
+    /// 与 `compose` 相同。`force` 里某个位置有字时，这一位只能写出这个字。
+    pub fn compose_forced(
+        &mut self,
+        context: &str,
+        units: &[Unit],
+        beam: usize,
+        k: usize,
+        rerank: bool,
+        cancel: Cancel,
+        force: Option<&[Option<char>]>,
+    ) -> Result<Vec<Sentence>> {
+        if units.is_empty() || units.len() > self.vocab.max_slots {
+            return Ok(Vec::new());
+        }
+        let mem = self.encode(context, units)?;
+        let mut done = self.search(&mem, units, beam, k, cancel, force)?;
+        if cancelled(cancel) {
+            return Ok(Vec::new());
+        }
+        if rerank && done.len() >= 2 {
+            let texts: Vec<String> = done.iter().map(|s| s.text.clone()).collect();
+            let lm = self.lm_score(context, &texts)?;
+            for (s, l) in done.iter_mut().zip(lm) {
+                s.score += LM_WEIGHT * l;
+            }
+            done.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        }
+        done.truncate(k);
+        Ok(done)
+    }
+
+    /// 开头的字词候选：只跑一步解码，列出能对上前几个音节的单字和词。
+    pub fn first_tokens(&mut self, context: &str, units: &[Unit], limit: usize) -> Result<Vec<Sentence>> {
+        if units.is_empty() || units.len() > self.vocab.max_slots {
+            return Ok(Vec::new());
+        }
+        let mem = self.encode(context, units)?;
+        let n = units.len();
+        let start = Beam { score: 0.0, tokens: vec![], chars: 0, row: 0 };
+        let (logits, _) = self.step_comp(&mem, &[start], 0, None, units)?;
+        let lp = log_softmax(&logits[0]);
+        let mut order: Vec<usize> = (0..self.vocab.vocab_size).collect();
+        order.sort_by(|&a, &b| lp[b].partial_cmp(&lp[a]).unwrap_or(std::cmp::Ordering::Equal));
+        let mut out = Vec::new();
+        for id in order {
+            let chars = &self.vocab.token_chars[id];
+            if chars.is_empty() || chars.len() > n || logits[0][id] <= -5e3 {
+                continue;
+            }
+            let fits = chars
+                .iter()
+                .enumerate()
+                .all(|(i, &c)| self.vocab.char_allows_idx(c, units[i].kind, &units[i].text));
+            if fits {
+                out.push(Sentence { text: self.vocab.token_text[id].clone(), score: lp[id] });
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn encode(&mut self, context: &str, units: &[Unit]) -> Result<Memory> {
+        let v = &self.vocab;
+        let mut ctx = v.encode(&(v.context_prefix.clone() + context));
+        let head = v.encode(&v.context_prefix);
+        if ctx.len() > COMP_CTX {
+            let keep = COMP_CTX - head.len();
+            let tail = ctx[ctx.len() - keep..].to_vec();
+            ctx = head.into_iter().chain(tail).collect();
+        }
+        let mut ids = vec![BOS];
+        ids.extend(ctx);
+        ids.push(EOS);
+        let mut uids = vec![0i64; ids.len()];
+        let mut slot_pos = Vec::with_capacity(units.len());
+        for u in units {
+            slot_pos.push(ids.len());
+            ids.push(MASK);
+            uids.push(v.unit_id(u.kind, &u.text).unwrap_or(0) as i64);
+        }
+        let last = ids.len();
+        ids.push(EOS);
+        uids.push(0);
+        let len = ids.len();
+        let outputs = self
+            .session
+            .run(ort::inputs![
+                "is_step" => scalar_bool(false)?,
+                "is_compose" => scalar_bool(true)?,
+                "input_ids" => tensor_i64(vec![1, len], ids)?,
+                "unit_ids" => tensor_i64(vec![1, len], uids)?,
+            ])
+            .map_err(ort_err)?;
+        let (ks, kd) = outputs["cross_k_out"].try_extract_tensor::<f32>().map_err(ort_err)?;
+        let (_, vd) = outputs["cross_v_out"].try_extract_tensor::<f32>().map_err(ort_err)?;
+        let (_, md) = outputs["cross_mask_out"].try_extract_tensor::<bool>().map_err(ort_err)?;
+        let (_, sd) = outputs["slot_states"].try_extract_tensor::<f32>().map_err(ort_err)?;
+        Ok(Memory {
+            cross_k: kd.to_vec(),
+            cross_v: vd.to_vec(),
+            cross_mask: md.to_vec(),
+            t: ks[3] as usize,
+            slots: sd.to_vec(),
+            slot_pos,
+            last,
+        })
+    }
+
+    /// 组合模式下解码一步：返回每个 beam 的 logits 和新的缓存。
+    fn step_comp(
+        &mut self,
+        mem: &Memory,
+        beams: &[Beam],
+        pos: usize,
+        past: Option<&Past>,
+        units: &[Unit],
+    ) -> Result<(Vec<Vec<f32>>, Past)> {
+        let mut slot_x = Vec::with_capacity(beams.len() * SLOT_DIM);
+        for b in beams {
+            let p = if b.chars < units.len() { mem.slot_pos[b.chars] } else { mem.last };
+            slot_x.extend_from_slice(&mem.slots[p * SLOT_DIM..(p + 1) * SLOT_DIM]);
+        }
+        self.step_raw(mem, beams, pos, past, true, Some(slot_x))
+    }
+
+    fn step_raw(
+        &mut self,
+        mem: &Memory,
+        beams: &[Beam],
+        pos: usize,
+        past: Option<&Past>,
+        comp: bool,
+        slot_x: Option<Vec<f32>>,
+    ) -> Result<(Vec<Vec<f32>>, Past)> {
+        let n = beams.len();
+        let (pk, pv, pm, plen) = match past {
+            None => (
+                vec![0f32; LAYERS * n * HEADS * HEAD_DIM],
+                vec![0f32; LAYERS * n * HEADS * HEAD_DIM],
+                vec![false; n],
+                1,
+            ),
+            Some(p) => {
+                // 只保留仍在 beam 里的行，顺序与 beams 一致。
+                let len = p.len;
+                let mut nk = vec![0f32; LAYERS * n * HEADS * len * HEAD_DIM];
+                let mut nv = vec![0f32; nk.len()];
+                let mut nm = vec![false; n * len];
+                for l in 0..LAYERS {
+                    for (j, b) in beams.iter().enumerate() {
+                        for h in 0..HEADS {
+                            let src = ((l * p.rows + b.row) * HEADS + h) * len * HEAD_DIM;
+                            let dst = ((l * n + j) * HEADS + h) * len * HEAD_DIM;
+                            nk[dst..dst + len * HEAD_DIM].copy_from_slice(&p.k[src..src + len * HEAD_DIM]);
+                            nv[dst..dst + len * HEAD_DIM].copy_from_slice(&p.v[src..src + len * HEAD_DIM]);
+                        }
+                    }
+                }
+                for (j, b) in beams.iter().enumerate() {
+                    nm[j * len..(j + 1) * len].copy_from_slice(&p.mask[b.row * len..(b.row + 1) * len]);
+                }
+                (nk, nv, nm, len)
+            }
+        };
+        let per = HEADS * mem.t * HEAD_DIM;
+        let mut ck = Vec::with_capacity(LAYERS * n * per);
+        let mut cv = Vec::with_capacity(LAYERS * n * per);
+        let mut cm = Vec::with_capacity(n * mem.t);
+        for l in 0..LAYERS {
+            for _ in 0..n {
+                ck.extend_from_slice(&mem.cross_k[l * per..(l + 1) * per]);
+                cv.extend_from_slice(&mem.cross_v[l * per..(l + 1) * per]);
+            }
+        }
+        for _ in 0..n {
+            cm.extend_from_slice(&mem.cross_mask[..mem.t]);
+        }
+        let prev: Vec<i64> = beams.iter().map(|b| b.tokens.last().copied().unwrap_or(0)).collect();
+        let slot = slot_x.unwrap_or_else(|| vec![0f32; n * SLOT_DIM]);
+        let outputs = self
+            .session
+            .run(ort::inputs![
+                "is_step" => scalar_bool(true)?,
+                "dec_comp" => scalar_bool(comp)?,
+                "slot_x" => tensor_f32(vec![n, SLOT_DIM], slot)?,
+                "prev" => tensor_i64(vec![n], prev)?,
+                "pos" => tensor_i64(vec![n], vec![pos as i64; n])?,
+                "dec_past_k" => tensor_f32(vec![LAYERS, n, HEADS, plen, HEAD_DIM], pk)?,
+                "dec_past_v" => tensor_f32(vec![LAYERS, n, HEADS, plen, HEAD_DIM], pv)?,
+                "dec_past_mask" => tensor_bool(vec![n, plen], pm)?,
+                "cross_k" => tensor_f32(vec![LAYERS, n, HEADS, mem.t, HEAD_DIM], ck)?,
+                "cross_v" => tensor_f32(vec![LAYERS, n, HEADS, mem.t, HEAD_DIM], cv)?,
+                "cross_mask" => tensor_bool(vec![n, mem.t], cm)?,
+            ])
+            .map_err(ort_err)?;
+        let (ls, lg) = outputs["logits"].try_extract_tensor::<f32>().map_err(ort_err)?;
+        let vocab = *ls.last().unwrap_or(&0) as usize;
+        let logits = (0..n).map(|j| lg[j * vocab..(j + 1) * vocab].to_vec()).collect();
+        let (ps, kd) = outputs["present_0"].try_extract_tensor::<f32>().map_err(ort_err)?;
+        let (_, vd) = outputs["present_1"].try_extract_tensor::<f32>().map_err(ort_err)?;
+        let new_len = ps[3] as usize;
+        let mut mask = Vec::with_capacity(n * new_len);
+        for _ in 0..n {
+            mask.extend(std::iter::repeat(true).take(new_len));
+        }
+        // 第一步的占位缓存长度为 1 且被 mask 掉，present 里已经把它换成了真实的第一列。
+        let past = Past { k: kd.to_vec(), v: vd.to_vec(), mask, len: new_len, rows: n };
+        Ok((logits, past))
+    }
+
+    fn search(
+        &mut self,
+        mem: &Memory,
+        units: &[Unit],
+        beam: usize,
+        k: usize,
+        cancel: Cancel,
+        force: Option<&[Option<char>]>,
+    ) -> Result<Vec<Sentence>> {
+        let n = units.len();
+        let vocab = self.vocab.vocab_size;
+        let mut beams = vec![Beam { score: 0.0, tokens: vec![], chars: 0, row: 0 }];
+        let mut past: Option<Past> = None;
+        let mut done: HashMap<String, f32> = HashMap::new();
+        for pos in 0..COMP_T {
+            if beams.is_empty() || cancelled(cancel) {
+                break;
+            }
+            let (logits, new_past) = self.step_comp(mem, &beams, pos, past.as_ref(), units)?;
+            past = Some(new_past);
+            let mut next: Vec<Beam> = Vec::new();
+            for (j, b) in beams.iter().enumerate() {
+                let lp = log_softmax(&logits[j]);
+                let left = n - b.chars;
+                let mut scored: Vec<(f32, usize)> = Vec::new();
+                for id in 0..vocab {
+                    if id as i64 == EOS {
+                        if left == 0 {
+                            scored.push((lp[id], id));
+                        }
+                        continue;
+                    }
+                    let chars = &self.vocab.token_chars[id];
+                    if chars.is_empty() || chars.len() > left || logits[j][id] <= -5e3 {
+                        continue;
+                    }
+                    let fits = chars.iter().enumerate().all(|(i, &c)| {
+                        let at = b.chars + i;
+                        let u = &units[at];
+                        if let Some(forced) = force.and_then(|f| f.get(at).copied().flatten()) {
+                            let Some(&idx) = self.vocab.char_index_of(forced) else { return false };
+                            if idx != c {
+                                return false;
+                            }
+                        }
+                        self.vocab.char_allows_idx(c, u.kind, &u.text)
+                    });
+                    if fits {
+                        scored.push((lp[id], id));
+                    }
+                }
+                scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+                for &(v, id) in scored.iter().take(beam) {
+                    if v < -1e8 {
+                        continue;
+                    }
+                    if id as i64 == EOS {
+                        let text: String = b.tokens.iter().map(|&t| self.vocab.token_text[t as usize].as_str()).collect();
+                        let entry = done.entry(text).or_insert(-1e9);
+                        *entry = log_add(*entry, b.score + v);
+                    } else if pos < COMP_T - 1 {
+                        let mut tokens = b.tokens.clone();
+                        tokens.push(id as i64);
+                        next.push(Beam {
+                            score: b.score + v,
+                            tokens,
+                            chars: b.chars + self.vocab.token_chars[id].len(),
+                            row: j,
+                        });
+                    }
+                }
+            }
+            next.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+            next.truncate(beam);
+            beams = next;
+            let mut best: Vec<f32> = done.values().copied().collect();
+            best.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+            if best.len() >= k && (beams.is_empty() || beams[0].score < best[k - 1]) {
+                break;
+            }
+        }
+        let mut out: Vec<Sentence> = done.into_iter().map(|(text, score)| Sentence { text, score }).collect();
+        out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(out)
+    }
+
+    /// 解码器当语言模型：给定上文，算每个句子的对数概率。
+    fn lm_score(&mut self, context: &str, sentences: &[String]) -> Result<Vec<f32>> {
+        let v = &self.vocab;
+        let mut ids = vec![BOS];
+        let ctx = v.encode(context);
+        ids.extend(ctx.iter().rev().take(LM_CTX).rev());
+        ids.push(EOS);
+        let len = ids.len();
+        let tail = [if len >= 3 { ids[len - 3] } else { -1 }, ids[len - 2]];
+        let empty_enc = tensor_f32(vec![8, 1, 4, 0, 64], vec![])?;
+        let empty_choice = tensor_f32(vec![1, 1, 4, 0, 64], vec![])?;
+        let outputs = self
+            .session
+            .run(ort::inputs![
+                "is_step" => scalar_bool(false)?,
+                "input_ids" => tensor_i64(vec![1, len], ids.clone())?,
+                "unit_ids" => tensor_i64(vec![1, len], vec![0i64; len])?,
+                "past_enc_k" => empty_enc,
+                "past_enc_v" => tensor_f32(vec![8, 1, 4, 0, 64], vec![])?,
+                "past_choice_k" => empty_choice,
+                "past_choice_v" => tensor_f32(vec![1, 1, 4, 0, 64], vec![])?,
+                "past_mask" => tensor_bool(vec![1, 0], vec![])?,
+                "marker_pos" => tensor_i64(vec![1, 1], vec![0])?,
+                "ctx_tail" => tensor_i64(vec![1, 2], tail.to_vec())?,
+            ])
+            .map_err(ort_err)?;
+        let (ks, kd) = outputs["cross_k_out"].try_extract_tensor::<f32>().map_err(ort_err)?;
+        let (_, vd) = outputs["cross_v_out"].try_extract_tensor::<f32>().map_err(ort_err)?;
+        let (_, md) = outputs["cross_mask_out"].try_extract_tensor::<bool>().map_err(ort_err)?;
+        let mem = Memory {
+            cross_k: kd.to_vec(),
+            cross_v: vd.to_vec(),
+            cross_mask: md.to_vec(),
+            t: ks[3] as usize,
+            slots: Vec::new(),
+            slot_pos: Vec::new(),
+            last: 0,
+        };
+        drop(outputs);
+        let seqs: Vec<Vec<i64>> = sentences.iter().map(|s| v.encode_candidate(s)).collect();
+        let steps = seqs.iter().map(|s| s.len()).max().unwrap_or(0);
+        let n = seqs.len();
+        let mut beams: Vec<Beam> = (0..n).map(|j| Beam { score: 0.0, tokens: vec![], chars: 0, row: j }).collect();
+        let mut total = vec![0f32; n];
+        let mut past: Option<Past> = None;
+        for pos in 0..steps {
+            let (mut logits, new_past) = self.step_raw(&mem, &beams, pos, past.as_ref(), false, None)?;
+            past = Some(new_past);
+            for (j, seq) in seqs.iter().enumerate() {
+                if pos >= seq.len() {
+                    continue;
+                }
+                // 图在联想模式下把不会写出的 token 压低了 1e4，语言模型要算全部 token，先还原。
+                for x in logits[j].iter_mut() {
+                    if *x < -5e3 {
+                        *x += 1e4;
+                    }
+                }
+                let lp = log_softmax(&logits[j]);
+                total[j] += lp[seq[pos] as usize];
+                beams[j].tokens.push(seq[pos]);
+            }
+        }
+        Ok(total)
+    }
+}

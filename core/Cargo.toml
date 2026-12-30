@@ -1,0 +1,28 @@
+[package]
+name = "pime_core"
+version = "0.1.0"
+edition = "2024"
+description = "Tiny-model Chinese pinyin input method core"
+
+[lib]
+name = "pime_core"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[[bin]]
+name = "pime"
+path = "src/bin/pime.rs"
+
+[[bin]]
+name = "pime-server"
+path = "../server/src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+ort = "=2.0.0-rc.15"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde_json = "1.0.157"
+tokenizers = { version = "=0.21.4", default-features = false, features = ["fancy-regex"] }
+
+[profile.release]
+lto = false
+codegen-units = 1
