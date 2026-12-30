@@ -1,1 +1,0 @@
-"""VimeML data utilities."""

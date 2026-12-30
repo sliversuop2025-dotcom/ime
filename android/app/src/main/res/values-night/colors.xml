@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ime_panel">#FF1F1F21</color>
+    <color name="ime_key">#FF3A3A3D</color>
+    <color name="ime_key_pressed">#FF55555A</color>
+    <color name="ime_key_shadow">#66000000</color>
+    <color name="ime_text">#FFEDEDEF</color>
+    <color name="ime_text_secondary">#FF9C9CA2</color>
+    <color name="ime_divider">#FF4A4A4E</color>
+    <color name="ime_segment">#FF2C2C2F</color>
+    <color name="ime_accent">#FF4A8AF8</color>
+    <color name="ime_accent_pressed">#FF3A6FCB</color>
+    <color name="ime_on_accent">#FFFFFFFF</color>
+
+    <color name="page_bg">#FF000000</color>
+    <color name="card_bg">#FF1C1C1E</color>
+    <color name="page_text">#FFEDEDEF</color>
+    <color name="page_text_secondary">#FF8E8E93</color>
+    <color name="page_divider">#FF2C2C2E</color>
+    <color name="control_off">#FF48484C</color>
+</resources>

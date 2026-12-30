@@ -135,6 +135,15 @@ impl Vocab {
         }
     }
 
+    /// 简体字的全部读音。
+    pub fn readings(&self, idx: u32) -> &[String] {
+        &self.char_readings[idx as usize]
+    }
+
+    pub fn char_count(&self) -> usize {
+        self.char_readings.len()
+    }
+
     pub fn char_allows_idx(&self, idx: u32, kind: char, spelling: &str) -> bool {
         let readings = &self.char_readings[idx as usize];
         match kind {

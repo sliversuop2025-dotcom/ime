@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">小智</string>
+    <string name="ime_name">小智</string>
+    <string name="loading">正在加载模型…</string>
+    <string name="load_failed">模型加载失败</string>
+</resources>

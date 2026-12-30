@@ -5,6 +5,7 @@
 struct Candidate {
     std::wstring text;
     std::string source;
+    int span = 1;
 };
 
 struct EngineReply {
@@ -16,13 +17,15 @@ struct EngineReply {
     int page = 0;
     int pages = 1;
     int highlight = 0;
+    bool expanded = false;
+    std::vector<std::vector<Candidate>> grid;
+    int grid_first = 0;
 };
 
 class PipeClient {
 public:
     bool ensure();
     EngineReply key(const std::string& key, const std::wstring& context);
-    EngineReply rerank();
     EngineReply reset();
     void clear_history();
 

@@ -13,6 +13,9 @@ add_library(PinyinIME SHARED
     PinyinIME.def
 )
 target_compile_features(PinyinIME PRIVATE cxx_std_17)
+if(MSVC)
+    target_compile_options(PinyinIME PRIVATE /utf-8)
+endif()
 target_compile_definitions(PinyinIME PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_include_directories(PinyinIME PRIVATE src)
 target_link_libraries(PinyinIME PRIVATE ole32 oleaut32 uuid user32 gdi32 advapi32)

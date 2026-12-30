@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 
 use pime_core::engine::{Engine, EngineOptions, Key};
+use pime_core::ffi::{parse_key, result_json};
 use serde_json::{Value, json};
 
 fn main() -> anyhow::Result<()> {
@@ -44,20 +45,19 @@ fn handle_line(engine: &mut Engine, line: &str) -> Value {
     let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("");
     match op {
         "key" => {
+            if let Some(app) = req.get("app").and_then(|v| v.as_u64()) {
+                engine.switch_client(app);
+            }
             if let Some(ctx) = req.get("context").and_then(|v| v.as_str()) {
                 engine.set_context(ctx);
             }
             let key = req.get("key").and_then(|v| v.as_str()).unwrap_or("");
             match parse_key(key) {
-                Some(k) => reply(engine.handle(k)),
+                Some(k) => result_json(&engine.handle(k)),
                 None => json!({"handled": false, "error": "bad key"}),
             }
         }
-        "rerank" => {
-            engine.rerank_now();
-            snapshot(engine)
-        }
-        "reset" => reply(engine.handle(Key::Escape)),
+        "reset" => result_json(&engine.handle(Key::Escape)),
         "clear" => {
             engine.clear_history();
             json!({"ok": true})
@@ -65,67 +65,6 @@ fn handle_line(engine: &mut Engine, line: &str) -> Value {
         "ping" => json!({"ok": true}),
         _ => json!({"error": "unknown op"}),
     }
-}
-
-fn reply(result: pime_core::engine::KeyResult) -> Value {
-    let candidates: Vec<Value> = result
-        .snapshot
-        .candidates
-        .iter()
-        .map(|c| json!({"text": c.text, "units": c.units, "source": c.source}))
-        .collect();
-    json!({
-        "handled": result.handled,
-        "commit": result.commit,
-        "preedit": result.snapshot.preedit,
-        "candidates": candidates,
-        "page": result.snapshot.page,
-        "pages": result.snapshot.pages,
-        "highlight": result.snapshot.highlight,
-        "composing": result.snapshot.composing,
-        "learning": result.snapshot.learning,
-    })
-}
-
-fn snapshot(engine: &Engine) -> Value {
-    let s = engine.snapshot();
-    let candidates: Vec<Value> = s
-        .candidates
-        .iter()
-        .map(|c| json!({"text": c.text, "units": c.units, "source": c.source}))
-        .collect();
-    json!({
-        "handled": true,
-        "commit": Value::Null,
-        "preedit": s.preedit,
-        "candidates": candidates,
-        "page": s.page,
-        "pages": s.pages,
-        "highlight": s.highlight,
-        "composing": s.composing,
-        "learning": s.learning,
-    })
-}
-
-fn parse_key(name: &str) -> Option<Key> {
-    let mut chars = name.chars();
-    let first = chars.next()?;
-    if chars.next().is_none() {
-        return Some(Key::Char(first));
-    }
-    Some(match name {
-        "backspace" => Key::Backspace,
-        "space" => Key::Space,
-        "enter" => Key::Enter,
-        "escape" => Key::Escape,
-        "pagedown" => Key::PageDown,
-        "pageup" => Key::PageUp,
-        "left" => Key::Left,
-        "right" => Key::Right,
-        "delete" => Key::DeleteCandidate,
-        "togglelearning" => Key::ToggleLearning,
-        _ => return None,
-    })
 }
 
 fn serve_stream<R: BufRead, W: Write>(engine: &mut Engine, mut reader: R, mut writer: W) -> std::io::Result<()> {

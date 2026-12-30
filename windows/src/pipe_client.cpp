@@ -75,6 +75,62 @@ bool json_bool(const std::string& json, const std::string& key) {
     return json.compare(pos, 4, "true") == 0;
 }
 
+// pos 指向开头引号，返回后指向结尾引号之后。
+std::string read_string(const std::string& json, size_t& pos) {
+    std::string out;
+    pos++;
+    while (pos < json.size() && json[pos] != '"') {
+        if (json[pos] == '\\' && pos + 1 < json.size()) pos++;
+        out.push_back(json[pos++]);
+    }
+    pos++;
+    return out;
+}
+
+// 读 "key": 后面的候选数组。嵌套的内层数组各算一行，不嵌套时全部放在一行。
+std::vector<std::vector<Candidate>> parse_rows(const std::string& json, const std::string& key) {
+    std::vector<std::vector<Candidate>> rows;
+    const std::string pat = "\"" + key + "\":[";
+    size_t pos = json.find(pat);
+    if (pos == std::string::npos) return rows;
+    pos += pat.size();
+    int depth = 1;
+    while (pos < json.size() && depth > 0) {
+        if (json[pos] == '[') {
+            depth++;
+            rows.emplace_back();
+            pos++;
+        } else if (json[pos] == ']') {
+            depth--;
+            pos++;
+        } else if (json[pos] == '{') {
+            Candidate c;
+            pos++;
+            while (pos < json.size() && json[pos] != '}') {
+                if (json[pos] != '"') {
+                    pos++;
+                    continue;
+                }
+                const std::string name = read_string(json, pos);
+                pos++;  // 冒号
+                if (pos < json.size() && json[pos] == '"') {
+                    const std::string value = read_string(json, pos);
+                    if (name == "text") c.text = utf8_to_wide(value);
+                    if (name == "source") c.source = value;
+                } else if (name == "span") {
+                    c.span = atoi(json.c_str() + pos);
+                }
+            }
+            pos++;
+            if (rows.empty()) rows.emplace_back();
+            rows.back().push_back(std::move(c));
+        } else {
+            pos++;
+        }
+    }
+    return rows;
+}
+
 EngineReply parse_reply(const std::string& json) {
     EngineReply reply;
     reply.handled = json_bool(json, "handled");
@@ -84,32 +140,11 @@ EngineReply parse_reply(const std::string& json) {
     reply.page = json_int(json, "page");
     reply.pages = json_int(json, "pages");
     reply.highlight = json_int(json, "highlight");
-    auto pos = json.find("\"candidates\":[");
-    if (pos == std::string::npos) return reply;
-    pos += 14;
-    while (pos < json.size() && json[pos] != ']') {
-        auto t = json.find("\"text\":\"", pos);
-        if (t == std::string::npos || t > json.find(']', pos)) break;
-        t += 8;
-        std::string text;
-        while (t < json.size() && json[t] != '"') {
-            if (json[t] == '\\' && t + 1 < json.size()) {
-                text.push_back(json[t + 1]);
-                t += 2;
-            } else {
-                text.push_back(json[t++]);
-            }
-        }
-        Candidate c;
-        c.text = utf8_to_wide(text);
-        auto s = json.find("\"source\":\"", t);
-        if (s != std::string::npos) {
-            s += 10;
-            while (s < json.size() && json[s] != '"') c.source.push_back(json[s++]);
-        }
-        reply.candidates.push_back(std::move(c));
-        pos = t + 1;
-    }
+    reply.expanded = json_bool(json, "expanded");
+    reply.grid = parse_rows(json, "grid");
+    reply.grid_first = json_int(json, "grid_first");
+    auto current = parse_rows(json, "candidates");
+    if (!current.empty()) reply.candidates = std::move(current.front());
     return reply;
 }
 
@@ -184,13 +219,10 @@ std::string PipeClient::request(const std::string& json) {
 }
 
 EngineReply PipeClient::key(const std::string& key, const std::wstring& context) {
-    std::string json = "{\"op\":\"key\",\"key\":\"" + json_escape(key) + "\",\"context\":\"" +
-                       json_escape(wide_to_utf8(context)) + "\"}";
+    // DLL 加载在应用进程里，进程号用来让引擎发现切换了应用。
+    std::string json = "{\"op\":\"key\",\"app\":" + std::to_string(GetCurrentProcessId()) + ",\"key\":\"" +
+                       json_escape(key) + "\",\"context\":\"" + json_escape(wide_to_utf8(context)) + "\"}";
     return parse_reply(request(json));
-}
-
-EngineReply PipeClient::rerank() {
-    return parse_reply(request("{\"op\":\"rerank\"}"));
 }
 
 EngineReply PipeClient::reset() {

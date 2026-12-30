@@ -1,0 +1,80 @@
+plugins {
+    id "com.android.application"
+}
+
+def repoRoot = rootProject.projectDir.parentFile
+def modelSrc = new File(repoRoot, "models/feather/onnx")
+def modelAssets = file("src/main/assets/models")
+
+android {
+    namespace "local.xiaozhi.ime"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "local.xiaozhi.ime"
+        minSdk 28
+        targetSdk 36
+        versionCode 1
+        versionName "0.1.0"
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+}
+
+dependencies {
+    implementation "androidx.appcompat:appcompat:1.7.1"
+    implementation "com.google.android.material:material:1.12.0"
+    implementation "org.apache.commons:commons-lang3:3.18.0"
+    implementation "org.apache.commons:commons-collections4:4.5.0"
+    implementation "com.mikepenz:iconics-core:5.4.0"
+    implementation "com.mikepenz:iconics-views:5.4.0"
+    implementation "com.mikepenz:google-material-typeface:4.0.0.3-kotlin@aar"
+    implementation "com.mikepenz:ionicons-typeface:2.0.1.7-kotlin@aar"
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:1.8.22"
+}
+
+configurations.configureEach {
+    resolutionStrategy.eachDependency { details ->
+        if (details.requested.group == "org.jetbrains.kotlin"
+                && details.requested.name.startsWith("kotlin-stdlib")) {
+            details.useVersion "1.8.22"
+        }
+    }
+}
+
+tasks.register("copyModels", Copy) {
+    from(modelSrc) {
+        include "laya.feather.onnx"
+        include "tokenizer.json"
+        include "tokenizer.candidates.json"
+        include "unified_vocab.json"
+    }
+    into modelAssets
+}
+
+tasks.register("buildNative", Exec) {
+    workingDir repoRoot
+    commandLine "zsh", new File(repoRoot, "android/build.sh").absolutePath
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("copyModels", "buildNative")
+}

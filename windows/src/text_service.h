@@ -37,6 +37,7 @@ private:
     bool composing_ = false;
     bool shift_down_ = false;
     bool shift_alone_ = false;
+    ULONGLONG shift_time_ = 0;
     LONG refs_ = 1;
     ITfThreadMgr* mgr_ = nullptr;
     TfClientId client_id_ = TF_CLIENTID_NULL;
@@ -47,6 +48,7 @@ private:
     DWORD key_sink_cookie_ = TF_INVALID_COOKIE;
 
     bool wants_key(WPARAM wParam) const;
+    void toggle_language(ITfContext* pic);
     bool on_key(ITfContext* pic, WPARAM wParam);
     std::string key_name(WPARAM wParam) const;
     std::wstring context_text(ITfContext* pic);

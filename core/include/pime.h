@@ -11,8 +11,8 @@ extern "C" {
 void *pime_open(const char *model_dir, const char *history_path, uint32_t threads);
 void pime_close(void *engine);
 char *pime_key(void *engine, const char *key, const char *context);
-char *pime_rerank(void *engine);
 char *pime_reset(void *engine);
+void pime_clear_context(void *engine);
 void pime_clear_history(void *engine);
 void pime_string_free(char *s);
 

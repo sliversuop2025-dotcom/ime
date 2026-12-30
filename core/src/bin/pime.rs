@@ -1,6 +1,6 @@
 //! 命令行输入工具。
 //!
-//! 交互：直接输入拼音后回车看候选；数字选词；`r` 重排；`d` 删除首选的个人记录；`q` 退出。
+//! 交互：直接输入拼音后回车看候选；数字选词；`d` 删除首选的个人记录；`q` 退出。
 //! 批处理：`pime --keys nihao --context 你`，或 `pime --bench` 测逐键延迟。
 
 use std::io::{BufRead, Write};
@@ -65,7 +65,6 @@ fn main() -> anyhow::Result<()> {
     let mut keys = None;
     let mut context = String::new();
     let mut bench = false;
-    let mut rerank = false;
     let mut threads = 4usize;
     let mut beam = 6usize;
     let mut i = 1;
@@ -89,7 +88,6 @@ fn main() -> anyhow::Result<()> {
                 i += 1;
             }
             "--bench" => bench = true,
-            "--rerank" => rerank = true,
             "--threads" => {
                 threads = args[i + 1].parse().unwrap_or(4);
                 i += 1;
@@ -103,7 +101,7 @@ fn main() -> anyhow::Result<()> {
         i += 1;
     }
     let t0 = Instant::now();
-    let options = EngineOptions { threads, rerank, beam, ..Default::default() };
+    let options = EngineOptions { threads, beam, ..Default::default() };
     let mut engine = Engine::open(&model, history.as_deref(), options)?;
     eprintln!("模型加载 {:.0} ms（{}）", t0.elapsed().as_secs_f64() * 1000.0, model.display());
     engine.set_context(&context);
@@ -111,9 +109,6 @@ fn main() -> anyhow::Result<()> {
     if let Some(k) = keys {
         let t = Instant::now();
         type_keys(&mut engine, &k);
-        if rerank {
-            engine.rerank_now();
-        }
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         let s = engine.snapshot();
         println!("{}  ({:.1} ms)", s.preedit, ms);
@@ -133,6 +128,9 @@ fn main() -> anyhow::Result<()> {
             ("", "wmsj"),
         ];
         for (ctx, keys) in cases {
+            // 上一组还停在组合状态，并且空上文不会覆盖旧上文，这里先清干净。
+            engine.handle(Key::Escape);
+            engine.clear_context();
             engine.set_context(ctx);
             let mut times = Vec::new();
             for _ in 0..5 {
@@ -156,7 +154,7 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    println!("输入拼音后回车查看；数字选词；r 重排；d 删除首选记录；c 清空记录；q 退出。");
+    println!("输入拼音后回车查看；数字选词；d 删除首选记录；c 清空记录；q 退出。");
     let stdin = std::io::stdin();
     let mut committed = context.clone();
     loop {
@@ -169,10 +167,6 @@ fn main() -> anyhow::Result<()> {
         let line = line.trim();
         match line {
             "q" => break,
-            "r" => {
-                engine.rerank_now();
-                show(&engine);
-            }
             "d" => {
                 engine.handle(Key::DeleteCandidate);
                 show(&engine);

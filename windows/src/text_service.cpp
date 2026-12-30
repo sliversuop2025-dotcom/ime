@@ -4,6 +4,15 @@
 
 extern LONG g_locks;
 
+namespace {
+// 单独按住 Shift 超过这个时间就不算切换。
+constexpr ULONGLONG kShiftTapMs = 500;
+
+bool shortcut_modifier_down() {
+    return ((GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0;
+}
+}  // namespace
+
 TextService::TextService() { InterlockedIncrement(&g_locks); }
 TextService::~TextService() {
     if (context_) context_->Release();
@@ -68,13 +77,15 @@ STDMETHODIMP TextService::Deactivate() {
 STDMETHODIMP TextService::OnSetFocus(BOOL) { return S_OK; }
 
 bool TextService::wants_key(WPARAM wParam) const {
-    if (!chinese_) return false;
+    // Ctrl、Alt、Win 组合是应用快捷键。
+    if (!chinese_ || shortcut_modifier_down()) return false;
     if (wParam == VK_SHIFT || wParam == VK_BACK || wParam == VK_RETURN || wParam == VK_ESCAPE ||
-        wParam == VK_SPACE || wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_PRIOR ||
+        wParam == VK_SPACE || wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_UP || wParam == VK_DOWN || wParam == VK_PRIOR ||
         wParam == VK_NEXT || wParam == VK_DELETE) {
         return true;
     }
-    if (wParam >= 'A' && wParam <= 'Z') return true;
+    // 没在打拼音时，Shift 加字母是要打大写，交给应用。
+    if (wParam >= 'A' && wParam <= 'Z') return composing_ || !(GetKeyState(VK_SHIFT) & 0x8000);
     if (wParam >= '0' && wParam <= '9') return true;
     if (wParam == VK_OEM_1 || wParam == VK_OEM_COMMA || wParam == VK_OEM_PERIOD || wParam == VK_OEM_2 ||
         wParam == VK_OEM_7 || wParam == VK_OEM_4 || wParam == VK_OEM_6) {
@@ -83,39 +94,44 @@ bool TextService::wants_key(WPARAM wParam) const {
     return false;
 }
 
-STDMETHODIMP TextService::OnTestKeyDown(ITfContext*, WPARAM wParam, LPARAM, BOOL* eaten) {
+STDMETHODIMP TextService::OnTestKeyDown(ITfContext*, WPARAM wParam, LPARAM lParam, BOOL* eaten) {
+    *eaten = FALSE;
     if (wParam == VK_SHIFT) {
-        shift_down_ = true;
-        shift_alone_ = true;
-        *eaten = FALSE;
+        // lParam 第 30 位表示按住时的自动重复，只在刚按下时计时。
+        if (!(lParam & (1 << 30))) {
+            shift_down_ = true;
+            shift_alone_ = !shortcut_modifier_down();
+            shift_time_ = GetTickCount64();
+        }
         return S_OK;
     }
     if (shift_down_) shift_alone_ = false;
-    if (wParam >= 'A' && wParam <= 'Z') {
-        *eaten = chinese_ ? TRUE : FALSE;
-    } else if (composing_ && wants_key(wParam)) {
-        *eaten = TRUE;
-    } else {
-        *eaten = FALSE;
+    if ((wParam >= 'A' && wParam <= 'Z') || composing_) {
+        *eaten = wants_key(wParam) ? TRUE : FALSE;
     }
     return S_OK;
 }
 
-STDMETHODIMP TextService::OnTestKeyUp(ITfContext*, WPARAM wParam, LPARAM, BOOL* eaten) {
+STDMETHODIMP TextService::OnTestKeyUp(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* eaten) {
     *eaten = FALSE;
-    if (wParam == VK_SHIFT && shift_down_ && shift_alone_) {
-        chinese_ = !chinese_;
-        if (!chinese_) {
-            pipe_.reset();
-            window_.hide();
-        }
-        *eaten = TRUE;
-    }
     if (wParam == VK_SHIFT) {
+        const bool tapped = shift_down_ && shift_alone_ && GetTickCount64() - shift_time_ < kShiftTapMs;
         shift_down_ = false;
         shift_alone_ = false;
+        if (tapped) toggle_language(pic);
     }
     return S_OK;
+}
+
+void TextService::toggle_language(ITfContext* pic) {
+    // 打到一半的拼音原样上屏，当英文用。
+    if (composing_ && pic) {
+        EngineReply reply = pipe_.key("enter", L"");
+        composing_ = reply.composing;
+        if (reply.handled) apply(pic, reply);
+    }
+    window_.hide();
+    chinese_ = !chinese_;
 }
 
 std::string TextService::key_name(WPARAM wParam) const {
@@ -126,6 +142,8 @@ std::string TextService::key_name(WPARAM wParam) const {
         case VK_SPACE: return "space";
         case VK_LEFT: return "left";
         case VK_RIGHT: return "right";
+        case VK_UP: return "up";
+        case VK_DOWN: return "down";
         case VK_PRIOR: return "pageup";
         case VK_NEXT: return "pagedown";
         case VK_DELETE: return "delete";
@@ -160,7 +178,8 @@ STDMETHODIMP TextService::OnPreservedKey(ITfContext*, REFGUID, BOOL* eaten) {
 }
 
 STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition* composition) {
-    if (composition_ == composition) {
+    // 提交文字时会用空指针调到这里，composition_ 也可能为空。
+    if (composition_ && composition_ == composition) {
         composition_->Release();
         composition_ = nullptr;
     }

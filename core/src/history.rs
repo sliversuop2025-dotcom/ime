@@ -26,16 +26,34 @@ pub struct Entry {
     pub prev2: String,
 }
 
+/// 某个按键串最后选成了什么。
+#[derive(Clone, Debug)]
+pub struct Input {
+    pub keys: String,
+    pub text: String,
+    /// 文字的正确拼音，格式同 `Entry::key`。
+    pub pinyin: String,
+    /// 按这串键正常上屏的次数。
+    pub count: u32,
+    /// 这串键打错后改成该文字的次数。
+    pub fixes: u32,
+    pub last_used: i64,
+}
+
 enum Write {
     Upsert(Entry),
     Pair(String, String, f64, i64),
     Delete(String, String),
+    Input(Input),
+    DeleteInput(String, String),
     Clear,
 }
 
 pub struct History {
     entries: HashMap<String, Vec<Entry>>,
     pairs: HashMap<(String, String), f64>,
+    /// 按键串 -> 选过的文字。
+    inputs: HashMap<String, Vec<Input>>,
     writer: Option<Sender<Write>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -53,6 +71,16 @@ pub fn unit_key(units: &[Unit]) -> String {
         .join(" ")
 }
 
+/// `unit_key` 的反向：从查询键还原拼音单位。
+pub fn parse_units(key: &str) -> Vec<Unit> {
+    key.split_whitespace()
+        .map(|part| match part.strip_suffix('*') {
+            Some(text) => Unit { kind: 'p', text: text.to_string() },
+            None => Unit { kind: 'f', text: part.to_string() },
+        })
+        .collect()
+}
+
 pub fn decayed(weight: f64, last_used: i64, now: i64) -> f64 {
     let days = ((now - last_used).max(0) as f64) / 86_400.0;
     weight * 0.5f64.powf(days / HALF_LIFE_DAYS)
@@ -67,7 +95,10 @@ fn open_db(path: &Path) -> Result<Connection> {
             last_used INTEGER NOT NULL, prev2 TEXT NOT NULL, PRIMARY KEY(key, text));
          CREATE TABLE IF NOT EXISTS pairs(
             prev TEXT NOT NULL, next TEXT NOT NULL, weight REAL NOT NULL, last_used INTEGER NOT NULL,
-            PRIMARY KEY(prev, next));",
+            PRIMARY KEY(prev, next));
+         CREATE TABLE IF NOT EXISTS inputs(
+            keys TEXT NOT NULL, text TEXT NOT NULL, pinyin TEXT NOT NULL, count INTEGER NOT NULL,
+            fixes INTEGER NOT NULL, last_used INTEGER NOT NULL, PRIMARY KEY(keys, text));",
     )?;
     Ok(conn)
 }
@@ -75,7 +106,7 @@ fn open_db(path: &Path) -> Result<Connection> {
 impl History {
     /// 不落盘的空记录，用于测试或关闭学习。
     pub fn in_memory() -> Self {
-        Self { entries: HashMap::new(), pairs: HashMap::new(), writer: None, thread: None }
+        Self { entries: HashMap::new(), pairs: HashMap::new(), inputs: HashMap::new(), writer: None, thread: None }
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -111,6 +142,23 @@ impl History {
                 pairs.insert((p, n), decayed(w, t, now));
             }
         }
+        let mut inputs: HashMap<String, Vec<Input>> = HashMap::new();
+        {
+            let mut stmt = conn.prepare("SELECT keys, text, pinyin, count, fixes, last_used FROM inputs")?;
+            let rows = stmt.query_map([], |r| {
+                Ok(Input {
+                    keys: r.get(0)?,
+                    text: r.get(1)?,
+                    pinyin: r.get(2)?,
+                    count: r.get::<_, i64>(3)? as u32,
+                    fixes: r.get::<_, i64>(4)? as u32,
+                    last_used: r.get(5)?,
+                })
+            })?;
+            for input in rows.flatten() {
+                inputs.entry(input.keys.clone()).or_default().push(input);
+            }
+        }
         // 写入放到后台线程，按键路径不等磁盘。
         let (tx, rx) = channel::<Write>();
         let thread = std::thread::Builder::new().name("pime-history".into()).spawn(move || {
@@ -129,15 +177,103 @@ impl History {
                     Write::Delete(k, t) => {
                         conn.execute("DELETE FROM entries WHERE key=?1 AND text=?2", rusqlite::params![k, t])
                     }
+                    Write::Input(i) => conn.execute(
+                        "INSERT INTO inputs(keys, text, pinyin, count, fixes, last_used) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+                         ON CONFLICT(keys, text) DO UPDATE SET pinyin=?3, count=?4, fixes=?5, last_used=?6",
+                        rusqlite::params![i.keys, i.text, i.pinyin, i.count, i.fixes, i.last_used],
+                    ),
+                    Write::DeleteInput(k, t) => {
+                        conn.execute("DELETE FROM inputs WHERE keys=?1 AND text=?2", rusqlite::params![k, t])
+                    }
                     Write::Clear => conn
-                        .execute_batch("DELETE FROM entries; DELETE FROM pairs;")
+                        .execute_batch("DELETE FROM entries; DELETE FROM pairs; DELETE FROM inputs;")
                         .map(|_| 0),
                 };
             }
         })?;
-        let mut h = Self { entries, pairs, writer: Some(tx), thread: Some(thread) };
+        let mut h = Self { entries, pairs, inputs, writer: Some(tx), thread: Some(thread) };
         h.evict_if_needed();
+        h.evict_inputs();
         Ok(h)
+    }
+
+    /// 记录按键串最后选成了什么。`fixed` 表示这串键是打错后改成该文字的。
+    pub fn record_input(&mut self, keys: &str, text: &str, pinyin: &str, fixed: bool) {
+        if keys.is_empty() || text.is_empty() || pinyin.is_empty() {
+            return;
+        }
+        let now = now_secs();
+        let list = self.inputs.entry(keys.to_string()).or_default();
+        let at = list.iter().position(|i| i.text == text).unwrap_or_else(|| {
+            list.push(Input {
+                keys: keys.to_string(),
+                text: text.to_string(),
+                pinyin: String::new(),
+                count: 0,
+                fixes: 0,
+                last_used: now,
+            });
+            list.len() - 1
+        });
+        let input = &mut list[at];
+        input.pinyin = pinyin.to_string();
+        input.last_used = now;
+        if fixed {
+            input.fixes += 1;
+        } else {
+            input.count += 1;
+        }
+        let saved = input.clone();
+        self.send(Write::Input(saved));
+    }
+
+    /// 这串键以前打错后改成过什么，次数多、用得近的在前。
+    pub fn corrections(&self, keys: &str) -> Vec<Input> {
+        let mut out: Vec<Input> = self
+            .inputs
+            .get(keys)
+            .map(|list| list.iter().filter(|i| i.fixes > 0).cloned().collect())
+            .unwrap_or_default();
+        out.sort_by(|a, b| b.fixes.cmp(&a.fixes).then(b.last_used.cmp(&a.last_used)));
+        out
+    }
+
+    /// 删掉一个文字的按键记录：当前这串键下的，以及拼音相同的。
+    pub fn forget_inputs(&mut self, keys: &str, pinyin: &str, text: &str) {
+        let mut gone = Vec::new();
+        for list in self.inputs.values_mut() {
+            list.retain(|i| {
+                let hit = i.text == text && (i.keys == keys || i.pinyin == pinyin);
+                if hit {
+                    gone.push(i.keys.clone());
+                }
+                !hit
+            });
+        }
+        for k in gone {
+            self.send(Write::DeleteInput(k, text.to_string()));
+        }
+    }
+
+    /// 超过上限时丢掉最久没用的按键记录。
+    fn evict_inputs(&mut self) {
+        let total: usize = self.inputs.values().map(Vec::len).sum();
+        if total <= MAX_ENTRIES {
+            return;
+        }
+        let mut all: Vec<(i64, String, String)> = self
+            .inputs
+            .values()
+            .flatten()
+            .map(|i| (i.last_used, i.keys.clone(), i.text.clone()))
+            .collect();
+        all.sort_unstable();
+        for (_, k, t) in all.into_iter().take(total - MAX_ENTRIES) {
+            if let Some(list) = self.inputs.get_mut(&k) {
+                list.retain(|i| i.text != t);
+            }
+            self.send(Write::DeleteInput(k, t));
+        }
     }
 
     fn send(&self, w: Write) {
@@ -242,6 +378,19 @@ impl History {
         out
     }
 
+    /// 扫描全部记录，返回 `fits` 认可的那些及其权重。用在按键串无法直接换成查询键的场合（九宫格）。
+    pub fn scan<T>(&self, fits: impl Fn(&Entry) -> Option<T>) -> Vec<(Entry, f64, T)> {
+        let now = now_secs();
+        let mut out: Vec<(Entry, f64, T)> = self
+            .entries
+            .values()
+            .flatten()
+            .filter_map(|e| fits(e).map(|found| (e.clone(), decayed(e.weight, e.last_used, now), found)))
+            .collect();
+        out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.text.cmp(&b.0.text)));
+        out
+    }
+
     pub fn pair_weight(&self, prev: &str, next: &str) -> f64 {
         self.pairs.get(&(prev.to_string(), next.to_string())).copied().unwrap_or(0.0)
     }
@@ -257,6 +406,7 @@ impl History {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.pairs.clear();
+        self.inputs.clear();
         self.send(Write::Clear);
     }
 

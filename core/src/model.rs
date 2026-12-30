@@ -25,6 +25,7 @@ const SLOT_DIM: usize = 384;
 pub struct Model {
     session: Session,
     pub vocab: Arc<Vocab>,
+    pub(crate) lm: LmCache,
 }
 
 #[derive(Clone, Debug)]
@@ -34,7 +35,7 @@ pub struct Sentence {
 }
 
 /// 一次解码用到的编码器输出。
-struct Memory {
+pub(crate) struct Memory {
     cross_k: Vec<f32>,
     cross_v: Vec<f32>,
     cross_mask: Vec<bool>,
@@ -52,8 +53,31 @@ struct Beam {
     row: usize,
 }
 
+/// 一个前缀之后的语言模型状态。
+pub(crate) struct LmState {
+    /// 下一个 token 的对数概率乘以 256，省一半内存。
+    logp: Vec<i16>,
+    k: Vec<f32>,
+    v: Vec<f32>,
+    len: usize,
+}
+
+impl LmState {
+    pub(crate) fn logp(&self, id: usize) -> f32 {
+        self.logp[id] as f32 / 256.0
+    }
+}
+
+/// 只依赖上文和已写出的 token，和按键无关，逐键输入时大部分前缀可以直接复用。
+#[derive(Default)]
+pub(crate) struct LmCache {
+    pub(crate) context: String,
+    pub(crate) memory: Option<Memory>,
+    pub(crate) states: HashMap<Vec<i64>, LmState>,
+}
+
 /// 解码器的自注意力缓存，行序与产生它的 beam 一致。
-struct Past {
+pub(crate) struct Past {
     k: Vec<f32>,
     v: Vec<f32>,
     mask: Vec<bool>,
@@ -94,6 +118,15 @@ fn log_softmax(logits: &[f32]) -> Vec<f32> {
     logits.iter().map(|&x| x - log_sum).collect()
 }
 
+/// 图在联想模式下把不会写出的 token 压低了 1e4，语言模型要算全部 token，先还原。
+fn restore(logits: &mut [f32]) {
+    for x in logits.iter_mut() {
+        if *x < -5e3 {
+            *x += 1e4;
+        }
+    }
+}
+
 fn log_add(a: f32, b: f32) -> f32 {
     let (hi, lo) = if a > b { (a, b) } else { (b, a) };
     if lo <= -1e9 { hi } else { hi + (lo - hi).exp().ln_1p() }
@@ -111,7 +144,7 @@ impl Model {
             .map_err(ort_err)?
             .commit_from_file(dir.join("laya.feather.onnx"))
             .map_err(ort_err)?;
-        Ok(Self { session, vocab })
+        Ok(Self { session, vocab, lm: LmCache::default() })
     }
 
     /// 整句候选，最好的在前。`rerank` 为真时再按语言模型得分重排。
@@ -342,6 +375,51 @@ impl Model {
         Ok((logits, past))
     }
 
+    /// 语言模型模式走一步，一批处理多条长度相同（都是 `pos` 个 token）的前缀。
+    /// 每条给出上一步的状态（句首为 None）和它最后写出的 token。
+    pub(crate) fn step_lm(&mut self, mem: &Memory, prefixes: &[(Option<&LmState>, i64)], pos: usize) -> Result<Vec<LmState>> {
+        let n = prefixes.len();
+        let beams: Vec<Beam> = prefixes
+            .iter()
+            .enumerate()
+            .map(|(row, (_, last))| Beam { score: 0.0, tokens: vec![*last], chars: 0, row })
+            .collect();
+        let row_len = |len: usize| HEADS * len * HEAD_DIM;
+        let past = prefixes.first().and_then(|(p, _)| p.as_ref()).map(|first| {
+            let len = first.len;
+            let mut k = Vec::with_capacity(LAYERS * n * row_len(len));
+            let mut v = Vec::with_capacity(k.capacity());
+            for l in 0..LAYERS {
+                for (parent, _) in prefixes {
+                    let parent = parent.expect("同一批前缀长度相同");
+                    let at = l * row_len(len);
+                    k.extend_from_slice(&parent.k[at..at + row_len(len)]);
+                    v.extend_from_slice(&parent.v[at..at + row_len(len)]);
+                }
+            }
+            Past { k, v, mask: vec![true; n * len], len, rows: n }
+        });
+        let (mut logits, past) = self.step_raw(mem, &beams, pos, past.as_ref(), false, None)?;
+        let len = past.len;
+        let out = logits
+            .iter_mut()
+            .enumerate()
+            .map(|(j, row)| {
+                restore(row);
+                let logp = log_softmax(row).into_iter().map(|x| (x.max(-127.0) * 256.0) as i16).collect();
+                let mut k = Vec::with_capacity(LAYERS * row_len(len));
+                let mut v = Vec::with_capacity(LAYERS * row_len(len));
+                for l in 0..LAYERS {
+                    let at = (l * n + j) * row_len(len);
+                    k.extend_from_slice(&past.k[at..at + row_len(len)]);
+                    v.extend_from_slice(&past.v[at..at + row_len(len)]);
+                }
+                LmState { logp, k, v, len }
+            })
+            .collect();
+        Ok(out)
+    }
+
     fn search(
         &mut self,
         mem: &Memory,
@@ -428,8 +506,8 @@ impl Model {
         Ok(out)
     }
 
-    /// 解码器当语言模型：给定上文，算每个句子的对数概率。
-    fn lm_score(&mut self, context: &str, sentences: &[String]) -> Result<Vec<f32>> {
+    /// 语言模型模式下的编码器输出，只依赖上文。
+    pub(crate) fn encode_lm(&mut self, context: &str) -> Result<Memory> {
         let v = &self.vocab;
         let mut ids = vec![BOS];
         let ctx = v.encode(context);
@@ -466,8 +544,13 @@ impl Model {
             slot_pos: Vec::new(),
             last: 0,
         };
-        drop(outputs);
-        let seqs: Vec<Vec<i64>> = sentences.iter().map(|s| v.encode_candidate(s)).collect();
+        Ok(mem)
+    }
+
+    /// 解码器当语言模型：给定上文，算每个句子的对数概率。
+    pub(crate) fn lm_score(&mut self, context: &str, sentences: &[String]) -> Result<Vec<f32>> {
+        let mem = self.encode_lm(context)?;
+        let seqs: Vec<Vec<i64>> = sentences.iter().map(|s| self.vocab.encode_candidate(s)).collect();
         let steps = seqs.iter().map(|s| s.len()).max().unwrap_or(0);
         let n = seqs.len();
         let mut beams: Vec<Beam> = (0..n).map(|j| Beam { score: 0.0, tokens: vec![], chars: 0, row: j }).collect();
@@ -480,12 +563,7 @@ impl Model {
                 if pos >= seq.len() {
                     continue;
                 }
-                // 图在联想模式下把不会写出的 token 压低了 1e4，语言模型要算全部 token，先还原。
-                for x in logits[j].iter_mut() {
-                    if *x < -5e3 {
-                        *x += 1e4;
-                    }
-                }
+                restore(&mut logits[j]);
                 let lp = log_softmax(&logits[j]);
                 total[j] += lp[seq[pos] as usize];
                 beams[j].tokens.push(seq[pos]);

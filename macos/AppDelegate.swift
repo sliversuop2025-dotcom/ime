@@ -17,6 +17,17 @@ final class EngineHost {
     static let shared = EngineHost()
     private(set) var engine: UnsafeMutableRawPointer?
     let panel = CandidatePanel()
+    let modeHint = ModeHint()
+    let modeStatus = ModeStatusItem()
+    private var clientBundle: String?
+
+    /// 切到另一个应用时丢掉上文，免得带到别处。
+    func activate(bundle: String?) {
+        guard bundle != clientBundle else { return }
+        clientBundle = bundle
+        guard let engine else { return }
+        pime_clear_context(engine)
+    }
 
     func start() {
         guard engine == nil else { return }
@@ -43,11 +54,6 @@ final class EngineHost {
         return decode(raw)
     }
 
-    func rerank() -> EngineReply? {
-        guard let engine else { return nil }
-        return decode(pime_rerank(engine))
-    }
-
     func reset() {
         guard let engine else { return }
         _ = decode(pime_reset(engine))
@@ -63,7 +69,9 @@ final class EngineHost {
         guard let raw else { return nil }
         defer { pime_string_free(raw) }
         let data = Data(bytes: raw, count: strlen(raw))
-        return try? JSONDecoder().decode(EngineReply.self, from: data)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try? decoder.decode(EngineReply.self, from: data)
     }
 }
 
@@ -77,10 +85,14 @@ struct EngineReply: Decodable {
     var highlight: Int
     var composing: Bool
     var learning: Bool
+    var expanded: Bool
+    var grid: [[EngineCandidate]]
+    var gridFirst: Int
 }
 
 struct EngineCandidate: Decodable {
     var text: String
     var units: Int
     var source: String
+    var span: Int
 }

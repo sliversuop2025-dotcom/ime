@@ -33,5 +33,17 @@ print("TISRegisterInputSource: \(status)")
 exit(status == noErr ? 0 : 1)
 SWIFT
 
+# 写进当前用户的第三方输入法启用列表，首次安装不用注销。
+# TISEnableInputSource 对第三方输入法会返回成功但不落盘，所以直接写这个列表。
+ID=local.xiaozhi.inputmethod.xiaozhi
+if ! defaults read com.apple.inputsources AppleEnabledThirdPartyInputSources 2>/dev/null | grep -F "$ID" >/dev/null; then
+  defaults write com.apple.inputsources AppleEnabledThirdPartyInputSources -array-add \
+    "<dict><key>Bundle ID</key><string>$ID</string><key>InputSourceKind</key><string>Keyboard Input Method</string></dict>" \
+    "<dict><key>Bundle ID</key><string>$ID</string><key>Input Mode</key><string>$ID.pinyin</string><key>InputSourceKind</key><string>Input Mode</string></dict>"
+fi
+
+# 菜单栏和光标旁指示器都缓存着输入法图标，重启后才会换新。两个进程会自动拉起。
 killall TextInputMenuAgent 2>/dev/null || true
-echo "已安装到 $DEST。到 系统设置 → 键盘 → 输入法 → 编辑 → 添加 → 简体中文 里选择小智。"
+# 指示器进程会忽略普通的结束信号。
+killall -9 CursorUIViewService 2>/dev/null || true
+echo "已安装到 $DEST 并启用。从菜单栏输入法图标里切换到小智；已经打开的应用如果打不出字，退出后重新打开。"
