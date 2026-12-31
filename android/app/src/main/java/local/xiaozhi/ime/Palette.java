@@ -3,6 +3,7 @@ package local.xiaozhi.ime;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
@@ -98,6 +99,8 @@ final class Palette {
         view.setText(value);
         view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sp);
         view.setTextColor(ColorStateList.valueOf(color));
+        // 常规字重在手机键盘上偏细，按键和候选改用中等字重。
+        view.setTypeface(Typeface.create(Typeface.DEFAULT, 500, false));
         view.setGravity(Gravity.CENTER);
         view.setIncludeFontPadding(false);
         view.setSingleLine(true);

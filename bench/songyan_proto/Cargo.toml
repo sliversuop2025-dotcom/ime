@@ -1,0 +1,16 @@
+[package]
+name = "songyan_proto"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+memmap2 = "0.9"
+
+[build-dependencies]
+cc = "1"
+
+[workspace]
+
+[profile.release]
+codegen-units = 1

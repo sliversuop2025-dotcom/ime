@@ -6,6 +6,14 @@
 .DS_Store
 *.err
 bench/songyan_cli
+models/songyan/
+bench/songyan_eval/data/daily/
+bench/songyan_eval/results/daily/
+models/.cache/
+*.onnx
+*.sylm
+*.sygr
+models/songyan/ice.bin
 .idea/
 .vscode/
 .git.nested-bak/
@@ -18,3 +26,5 @@ android/build/
 *.apk
 *.ap_
 *.dex
+corpus/
+bench/songyan_eval/results/typo/slack_*

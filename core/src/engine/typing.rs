@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use super::habit::Learned;
+
 /// 放弃的按键串和改正后的那次上屏最多隔这么久。
 const WINDOW: Duration = Duration::from_secs(30);
 /// 最多记住几次改动。
@@ -9,61 +11,93 @@ const MAX_DRAFTS: usize = 4;
 /// 新旧按键串最多相差几处。
 const MAX_DISTANCE: usize = 2;
 
-/// 刚上屏的一段，等着看会不会被删掉。
-struct Committed {
-    keys: String,
+/// 放弃掉的一串按键。
+pub(super) struct Draft {
+    pub keys: String,
+    /// 放弃时候选栏里的前几个。
+    pub shown: Vec<String>,
+    at: Instant,
+}
+
+/// 上屏的一段，等着看会不会被删掉改选。
+pub(super) struct Committed {
+    pub keys: String,
+    /// 习惯记录用的按键串。
+    pub key: String,
+    pub text: String,
+    /// 这次上屏记下的次数，改选时撤销。
+    pub records: Vec<Learned>,
+    /// 输入日志里这次上屏的编号。
+    pub id: String,
     /// 还剩几个字没删。
     left: usize,
     at: Instant,
 }
 
+impl Committed {
+    /// `chars` 是上屏的总字数，含带出来的标点。
+    pub fn new(keys: String, key: String, text: String, records: Vec<Learned>, id: String, chars: usize) -> Self {
+        Self { keys, key, text, records, id, left: chars, at: Instant::now() }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Typing {
-    /// 放弃的按键串和放弃的时间。
-    drafts: Vec<(String, Instant)>,
+    drafts: Vec<Draft>,
     last: Option<Committed>,
+    /// 上屏后整段删掉的。
+    erased: Vec<Committed>,
+    /// 放弃和删掉的事件编号，下一次上屏时带上。
+    related: Vec<(String, Instant)>,
     /// 正处在连续退格中，只记第一下退格之前的内容。
     erasing: bool,
 }
 
+/// 满了就丢掉最早的。
+fn push_capped<T>(list: &mut Vec<T>, item: T) {
+    if list.len() == MAX_DRAFTS {
+        list.remove(0);
+    }
+    list.push(item);
+}
+
 impl Typing {
-    fn keep(&mut self, keys: String) {
+    fn keep(&mut self, keys: String, shown: Vec<String>) {
         if keys.is_empty() {
             return;
         }
-        if self.drafts.len() == MAX_DRAFTS {
-            self.drafts.remove(0);
-        }
-        self.drafts.push((keys, Instant::now()));
+        push_capped(&mut self.drafts, Draft { keys, shown, at: Instant::now() });
     }
 
     /// 组合中按退格，`typed` 是删之前的全部按键。
-    pub fn erase_composing(&mut self, typed: String) {
+    pub fn erase_composing(&mut self, typed: String, shown: Vec<String>) {
         if !self.erasing {
-            self.keep(typed);
+            self.keep(typed, shown);
         }
         self.erasing = true;
     }
 
     /// 组合中按 Esc 放弃。
-    pub fn discard(&mut self, typed: String) {
-        self.keep(typed);
-        self.erasing = false;
-        self.last = None;
+    pub fn discard(&mut self, typed: String, shown: Vec<String>) {
+        self.keep(typed, shown);
+        self.interrupt();
     }
 
-    /// 没在组合时按退格，是在删应用里的文字。上一次上屏的字删完了才算打错。
-    pub fn erase_committed(&mut self) {
-        let Some(last) = self.last.as_mut() else { return };
+    /// 没在组合时按退格，是在删应用里的文字。上一次上屏的字删完了才算打错，此时返回那一段。
+    pub fn erase_committed(&mut self) -> Option<&Committed> {
+        let last = self.last.as_mut()?;
         last.left = last.left.saturating_sub(1);
         if last.left > 0 {
-            return;
+            return None;
         }
-        if let Some(last) = self.last.take()
-            && last.at.elapsed() <= WINDOW
-        {
-            self.keep(last.keys);
+        let mut gone = self.last.take()?;
+        if gone.at.elapsed() > WINDOW {
+            return None;
         }
+        self.keep(gone.keys.clone(), Vec::new());
+        gone.at = Instant::now();
+        push_capped(&mut self.erased, gone);
+        self.erased.last()
     }
 
     /// 其他按键。没在组合时按了别的键，上一次上屏就不会再当成打错。
@@ -74,20 +108,48 @@ impl Typing {
         }
     }
 
-    pub fn committed(&mut self, keys: String, chars: usize) {
+    /// 光标多半挪走了，上一次上屏不再跟踪。
+    pub fn interrupt(&mut self) {
         self.erasing = false;
-        self.last = Some(Committed { keys, left: chars, at: Instant::now() });
+        self.last = None;
     }
 
-    /// 上屏时取出和 `keys` 相近的放弃串，它们就是打错的写法。
-    pub fn take_typos(&mut self, keys: &str) -> Vec<String> {
+    pub fn committed(&mut self, commit: Committed) {
+        self.erasing = false;
+        self.last = Some(commit);
+    }
+
+    pub fn last_draft(&self) -> Option<&Draft> {
+        self.drafts.last()
+    }
+
+    /// 上屏时取出最近放弃的串。
+    pub fn take_drafts(&mut self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for (draft, at) in self.drafts.drain(..) {
-            if at.elapsed() <= WINDOW && is_typo(&draft, keys) && !out.contains(&draft) {
-                out.push(draft);
+        for draft in self.drafts.drain(..) {
+            if draft.at.elapsed() <= WINDOW && !out.contains(&draft.keys) {
+                out.push(draft.keys);
             }
         }
         out
+    }
+
+    /// 取出删掉后用同一串键改选了别的文字的那些上屏。
+    pub fn take_replaced(&mut self, key: &str, text: &str) -> Vec<Committed> {
+        self.erased.retain(|c| c.at.elapsed() <= WINDOW);
+        let (replaced, kept) = std::mem::take(&mut self.erased).into_iter().partition(|c| c.key == key && c.text != text);
+        self.erased = kept;
+        replaced
+    }
+
+    pub fn relate(&mut self, id: String) {
+        if !id.is_empty() {
+            push_capped(&mut self.related, (id, Instant::now()));
+        }
+    }
+
+    pub fn take_related(&mut self) -> Vec<String> {
+        self.related.drain(..).filter(|(_, at)| at.elapsed() <= WINDOW).map(|(id, _)| id).collect()
     }
 
     pub fn clear(&mut self) {
@@ -96,7 +158,7 @@ impl Typing {
 }
 
 /// `draft` 像不像把 `keys` 打错了。单纯打长、删短，或两串差得太多（换了想说的话）都不算。
-fn is_typo(draft: &str, keys: &str) -> bool {
+pub(super) fn is_typo(draft: &str, keys: &str) -> bool {
     if draft.starts_with(keys) || keys.starts_with(draft) {
         return false;
     }

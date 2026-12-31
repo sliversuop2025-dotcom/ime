@@ -7,14 +7,17 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 
 use pime_core::engine::{Engine, EngineOptions, Key};
-use pime_core::ffi::{parse_key, result_json};
+use pime_core::ffi::{parse_command, result_json};
 use serde_json::{Value, json};
 
 fn main() -> anyhow::Result<()> {
     let model = std::env::var("PIME_MODEL").map(PathBuf::from).unwrap_or_else(|_| default_model());
     let history = std::env::var("PIME_HISTORY").map(PathBuf::from).unwrap_or_else(|_| default_history());
     let threads = std::env::var("PIME_THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
-    let options = EngineOptions { threads, ..Default::default() };
+    // PIME_JOURNAL=0 关掉输入日志。
+    let journal = std::env::var("PIME_JOURNAL").map_or(true, |v| v != "0");
+    // 电脑上不推荐下一个词，按实体键盘处理标点。
+    let options = EngineOptions { threads, journal, association: false, hardware_keyboard: true, ..Default::default() };
     let mut engine = Engine::open(&model, Some(&history), options)?;
     eprintln!("pime-server ready");
     serve(&mut engine)
@@ -23,11 +26,10 @@ fn main() -> anyhow::Result<()> {
 fn default_model() -> PathBuf {
     let exe = std::env::current_exe().ok();
     let beside = exe.and_then(|e| e.parent().map(|p| p.join("models"))).unwrap_or_default();
-    if beside.join("laya.feather.onnx").exists() {
-        beside
-    } else {
-        PathBuf::from("models/feather/onnx")
-    }
+    [beside, PathBuf::from("models/songyan")]
+        .into_iter()
+        .find(|p| p.join("ice.bin").exists() || p.join("laya.feather.onnx").exists())
+        .unwrap_or_else(|| PathBuf::from("models/feather/onnx"))
 }
 
 fn default_history() -> PathBuf {
@@ -48,16 +50,21 @@ fn handle_line(engine: &mut Engine, line: &str) -> Value {
             if let Some(app) = req.get("app").and_then(|v| v.as_u64()) {
                 engine.switch_client(app);
             }
+            // 每个应用各自记中英状态，随按键带过来。
+            if let Some(english) = req.get("english").and_then(|v| v.as_bool()) {
+                engine.set_english(english);
+            }
             if let Some(ctx) = req.get("context").and_then(|v| v.as_str()) {
                 engine.set_context(ctx);
             }
             let key = req.get("key").and_then(|v| v.as_str()).unwrap_or("");
-            match parse_key(key) {
-                Some(k) => result_json(&engine.handle(k)),
+            match parse_command(key) {
+                Some((k, true)) => result_json(&engine.handle_auto(k)),
+                Some((k, false)) => result_json(&engine.handle(k)),
                 None => json!({"handled": false, "error": "bad key"}),
             }
         }
-        "reset" => result_json(&engine.handle(Key::Escape)),
+        "reset" => result_json(&engine.handle_auto(Key::Escape)),
         "clear" => {
             engine.clear_history();
             json!({"ok": true})

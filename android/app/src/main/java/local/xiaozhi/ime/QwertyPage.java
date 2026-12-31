@@ -155,6 +155,7 @@ final class QwertyPage implements Page {
         boolean composing = !english && root.composing();
         separatorLabel.setVisibility(composing ? View.VISIBLE : View.GONE);
         shiftIcon.setVisibility(composing ? View.GONE : View.VISIBLE);
-        enter.update(composing, root.enterLabel());
+        // 英文键盘打到一半时回车同样只上屏单词。
+        enter.update(root.composing(), root.enterLabel());
     }
 }

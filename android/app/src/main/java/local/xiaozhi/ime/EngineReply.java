@@ -20,6 +20,8 @@ public final class EngineReply {
     public final List<String> syllables;
     public final int highlight;
     public final boolean composing;
+    /** 没有预编辑文字，all 是上屏后联想的词。 */
+    public final boolean associating;
 
     private EngineReply(JSONObject obj) {
         handled = obj.optBoolean("handled", false);
@@ -30,6 +32,7 @@ public final class EngineReply {
         syllables = strings(obj.optJSONArray("syllables"));
         highlight = obj.optInt("highlight", 0);
         composing = obj.optBoolean("composing", false);
+        associating = obj.optBoolean("associating", false);
     }
 
     public boolean hasCommit() {

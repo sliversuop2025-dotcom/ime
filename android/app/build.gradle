@@ -3,7 +3,10 @@ plugins {
 }
 
 def repoRoot = rootProject.projectDir.parentFile
-def modelSrc = new File(repoRoot, "models/feather/onnx")
+// 有雾凇 + Songyan 资源就打包它，否则打包知意 Feather。-PpimeBackend=feather 强制用后者。
+def songyanSrc = new File(repoRoot, "models/songyan")
+def useSongyan = project.findProperty("pimeBackend") != "feather" && new File(songyanSrc, "ice.bin").exists()
+def modelSrc = useSongyan ? songyanSrc : new File(repoRoot, "models/feather/onnx")
 def modelAssets = file("src/main/assets/models")
 
 android {
@@ -60,12 +63,22 @@ configurations.configureEach {
     }
 }
 
-tasks.register("copyModels", Copy) {
+// 用 Sync：换后端后上一套模型不能留在 assets 里。
+tasks.register("copyModels", Sync) {
     from(modelSrc) {
-        include "laya.feather.onnx"
-        include "tokenizer.json"
-        include "tokenizer.candidates.json"
-        include "unified_vocab.json"
+        if (useSongyan) {
+            include "ice.bin"
+            include "songyan_lm_18m_q4.sylm"
+            include "songyan_gram_2m.sygr"
+            include "en.txt"
+            include "LICENSE"
+        } else {
+            include "laya.feather.onnx"
+            include "tokenizer.json"
+            include "tokenizer.candidates.json"
+            include "unified_vocab.json"
+            include "next_rows.json"
+        }
     }
     into modelAssets
 }

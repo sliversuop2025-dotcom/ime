@@ -9,6 +9,7 @@ import org.apache.commons.lang3.StringUtils;
 import java.io.File;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.LongFunction;
 
@@ -28,6 +29,8 @@ public final class EngineHost {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
+    /** 已经发给引擎线程、还没开始处理的按键数。 */
+    private final AtomicInteger queuedKeys = new AtomicInteger();
 
     private Context appContext;
     private volatile long handle;
@@ -35,7 +38,9 @@ public final class EngineHost {
     private volatile boolean ready;
     private volatile boolean failed;
     private volatile boolean t9;
+    private volatile boolean english;
     private volatile boolean learning = true;
+    private volatile boolean journal = true;
     private int generation;
 
     private EngineHost() {
@@ -95,6 +100,19 @@ public final class EngineHost {
         });
     }
 
+    public void setEnglish(boolean on) {
+        if (english == on) {
+            return;
+        }
+        english = on;
+        generation++;
+        executor.execute(() -> {
+            if (handle != 0) {
+                PimeNative.nativeSetEnglish(handle, on);
+            }
+        });
+    }
+
     public void setLearning(boolean on) {
         learning = on;
         executor.execute(() -> {
@@ -104,8 +122,24 @@ public final class EngineHost {
         });
     }
 
+    public void setJournal(boolean on) {
+        journal = on;
+        executor.execute(() -> {
+            if (handle != 0) {
+                PimeNative.nativeSetJournal(handle, on);
+            }
+        });
+    }
+
     public void key(String key, String context, ReplyCallback callback) {
-        call(engine -> PimeNative.nativeKey(engine, key, context), callback);
+        queuedKeys.incrementAndGet();
+        final int token = ++generation;
+        executor.execute(() -> {
+            // 引擎没就绪时也要减掉计数，否则以后一直以为后面还有按键。
+            boolean more = queuedKeys.decrementAndGet() > 0;
+            EngineReply reply = isReady() ? EngineReply.parse(PimeNative.nativeKey(handle, key, context, more)) : null;
+            deliver(reply, token, callback);
+        });
     }
 
     public void select(int index, ReplyCallback callback) {
@@ -123,12 +157,23 @@ public final class EngineHost {
             String text = null;
             if (isReady()) {
                 // 空按键只返回当前状态。
-                EngineReply reply = EngineReply.parse(PimeNative.nativeKey(handle, StringUtils.EMPTY, null));
-                for (int i = 0; i < MAX_SELECTIONS && reply != null && reply.composing; i++) {
-                    reply = EngineReply.parse(PimeNative.nativeKey(handle, "space", null));
+                EngineReply reply = EngineReply.parse(PimeNative.nativeKey(handle, StringUtils.EMPTY, null, false));
+                if (english && reply != null && reply.composing) {
+                    // 英文按打过的原样上屏，空格会选候选并多带一个空格。
+                    reply = EngineReply.parse(PimeNative.nativeKey(handle, "auto:enter", null, false));
                     if (reply != null && reply.hasCommit()) {
                         text = reply.commit;
                     }
+                }
+                for (int i = 0; i < MAX_SELECTIONS && reply != null && reply.composing; i++) {
+                    reply = EngineReply.parse(PimeNative.nativeKey(handle, "auto:space", null, false));
+                    if (reply != null && reply.hasCommit()) {
+                        text = reply.commit;
+                    }
+                }
+                // 接下来直接上屏别的文字：联想作废，删字的跟踪也断开。
+                if (reply != null && !reply.composing) {
+                    PimeNative.nativeKey(handle, "auto:escape", null, false);
                 }
             }
             String result = text;
@@ -140,11 +185,15 @@ public final class EngineHost {
         final int token = ++generation;
         executor.execute(() -> {
             EngineReply reply = isReady() ? EngineReply.parse(operation.apply(handle)) : null;
-            main.post(() -> {
-                if (callback != null) {
-                    callback.onReply(reply, token == generation);
-                }
-            });
+            deliver(reply, token, callback);
+        });
+    }
+
+    private void deliver(EngineReply reply, int token, ReplyCallback callback) {
+        main.post(() -> {
+            if (callback != null) {
+                callback.onReply(reply, token == generation);
+            }
         });
     }
 
@@ -180,11 +229,14 @@ public final class EngineHost {
         }
         File model = ModelInstaller.modelDir(appContext);
         File history = ModelInstaller.historyFile(appContext);
-        int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()));
+        // 手机上 4 个推理线程反而更慢、偶尔卡顿，用 2 个。
+        int threads = Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors()));
         long opened = PimeNative.nativeOpen(model.getAbsolutePath(), history.getAbsolutePath(), threads);
         if (opened != 0) {
             PimeNative.nativeSetT9(opened, t9);
+            PimeNative.nativeSetEnglish(opened, english);
             PimeNative.nativeSetLearning(opened, learning);
+            PimeNative.nativeSetJournal(opened, journal);
         }
         handle = opened;
         return opened != 0;

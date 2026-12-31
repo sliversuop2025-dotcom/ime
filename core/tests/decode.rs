@@ -7,6 +7,13 @@ use pime_core::model::Model;
 use pime_core::segment::{Segmenter, Unit};
 
 fn model_dir() -> PathBuf {
+    std::env::var_os("PIME_MODEL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/feather/onnx"))
+}
+
+/// 直接测知意 Feather 模型的用例固定用它自己的目录，不跟着 `PIME_MODEL` 换。
+fn feather_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/feather/onnx")
 }
 
@@ -16,7 +23,7 @@ fn units(spec: &[(char, &str)]) -> Vec<Unit> {
 
 #[test]
 fn segmentation() {
-    let model = Model::load(&model_dir(), 2).unwrap();
+    let model = Model::load(&feather_dir(), 2).unwrap();
     let seg = Segmenter::new(&model.vocab.units);
     let one = seg.segment("jintian");
     assert_eq!(one[0], units(&[('f', "jin"), ('f', "tian")]));
@@ -52,7 +59,7 @@ fn segmentation() {
 
 #[test]
 fn composition_matches_reference() {
-    let mut model = Model::load(&model_dir(), 4).unwrap();
+    let mut model = Model::load(&feather_dir(), 4).unwrap();
     // 参考实现 example.py 的输出：去公园散步 排第一。
     let got = model
         .compose("今天天气很好，我们", &units(&[('f', "qu"), ('f', "gong"), ('f', "yuan"), ('f', "san"), ('f', "bu")]), 8, 5, true, None)
@@ -258,6 +265,40 @@ fn swapped_letters_are_corrected_while_typing() {
 }
 
 #[test]
+fn single_key_mistakes_are_corrected() {
+    let mut engine = memory_engine();
+    // 依次是按到邻键、漏字母、多字母、跨音节打反；最后一个整句看着合法但不通顺。
+    let cases =
+        [("nihso", "你好"), ("zhonguo", "中国"), ("shijan", "时间"), ("nihhao", "你好"), ("kyei", "可以"), ("wonen", "我们")];
+    for (keys, expected) in cases {
+        type_keys(&mut engine, keys);
+        assert_eq!(first(&engine), (expected, "fix"), "{keys}");
+        engine.handle(Key::Escape);
+        engine.clear_context();
+    }
+}
+
+#[test]
+fn nothing_to_correct_in_short_initial_or_english_input() {
+    let mut engine = memory_engine();
+    for keys in ["nha", "wmsj", "github", "android"] {
+        type_keys(&mut engine, keys);
+        assert!(engine.all_candidates().iter().all(|c| c.source != "fix"), "{keys}");
+        engine.handle(Key::Escape);
+        engine.clear_context();
+    }
+}
+
+#[test]
+fn english_prefix_is_not_taken_over_by_a_correction() {
+    let mut engine = memory_engine();
+    engine.set_context("你现在使用");
+    type_keys(&mut engine, "devi");
+    assert_eq!(first(&engine), ("devi", "raw"));
+    assert!(engine.all_candidates().iter().any(|c| c.source == "en" && c.text.starts_with("devi")));
+}
+
+#[test]
 fn unfinished_tail_is_not_taken_over_by_a_correction() {
     let mut engine = memory_engine();
     // 正在打“发你一个”，末尾的 y 是下一个字，不能让“翻译”顶到第一个。
@@ -313,6 +354,51 @@ fn english_keeps_preedit_so_enter_stays_in_the_ime() {
 }
 
 #[test]
+fn chinese_words_are_associated_after_commit() {
+    let mut engine = memory_engine();
+    type_keys(&mut engine, "women");
+    choose(&mut engine, "我们");
+    let after = engine.snapshot();
+    assert!(after.associating && !after.composing);
+    assert!(!after.candidates.is_empty() && after.candidates.iter().all(|c| !c.text.is_ascii()));
+    let top = after.candidates[0].text.clone();
+    assert_eq!(engine.handle(Key::Space).commit, Some(top));
+    // 选中联想词后不再继续联想。
+    assert!(!engine.snapshot().associating);
+    // 退格交给应用。
+    assert!(!engine.handle(Key::Backspace).handled);
+    assert!(!engine.snapshot().associating);
+}
+
+#[test]
+fn english_words_are_associated_after_english_commit() {
+    let mut engine = memory_engine();
+    type_keys(&mut engine, "device");
+    engine.handle(Key::Enter);
+    let after = engine.snapshot();
+    assert!(after.associating);
+    assert!(!after.candidates.is_empty() && after.candidates.iter().all(|c| c.text.is_ascii()));
+    let top = after.candidates[0].text.clone();
+    assert!(engine.handle(Key::Space).commit.as_deref().is_some_and(|t| t.contains(&top)));
+    // 选中联想词后不再继续联想。
+    assert!(!engine.snapshot().associating);
+    type_keys(&mut engine, "n");
+    assert!(!engine.snapshot().associating && engine.composing());
+}
+
+#[test]
+fn english_mode_completes_the_word_being_typed() {
+    let mut engine = memory_engine();
+    engine.set_english(true);
+    type_keys(&mut engine, "hel");
+    let typing = engine.snapshot();
+    assert_eq!(typing.preedit, "hel");
+    assert_eq!(typing.candidates[0].text, "hel");
+    assert!(typing.candidates.iter().any(|c| c.text.len() > 3 && c.text.to_lowercase().starts_with("hel")));
+    assert_eq!(engine.handle(Key::Space).commit.as_deref(), Some("hel "));
+}
+
+#[test]
 fn habit_alone_decides_a_single_syllable_without_context() {
     let mut engine = memory_engine();
     type_keys(&mut engine, "ge");
@@ -325,4 +411,79 @@ fn habit_alone_decides_a_single_syllable_without_context() {
     }
     type_keys(&mut engine, "ge");
     assert_eq!(first(&engine), ("哥", "user"));
+}
+
+/// 分次选字时后面的字按常见度排，不跟着前一个字走。没有雾凇资源时跳过。
+#[test]
+fn picking_character_by_character_prefers_common_characters() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/songyan");
+    if !dir.join("ice.bin").exists() {
+        return;
+    }
+    let mut engine = Engine::open(&dir, None, EngineOptions::default()).unwrap();
+    type_keys(&mut engine, "gangge");
+    assert!(choose(&mut engine, "刚").is_none());
+    let top: Vec<&str> = engine.all_candidates().iter().take(5).map(|c| c.text.as_str()).collect();
+    assert!(top.starts_with(&["个", "哥"]), "{top:?}");
+}
+
+/// 第一次选字时，“尴尬”这类把 gang 拆成 gan g 凑出来的词不能挡在“刚”前面。
+#[test]
+fn forced_words_do_not_bury_the_characters() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/songyan");
+    if !dir.join("ice.bin").exists() {
+        return;
+    }
+    let mut engine = Engine::open(&dir, None, EngineOptions::default()).unwrap();
+    type_keys(&mut engine, "gangge");
+    let place = |engine: &Engine, text: &str| engine.all_candidates().iter().position(|c| c.text == text);
+    let gang = place(&engine, "刚").unwrap();
+    assert!(gang < 10, "{gang}");
+    assert!(place(&engine, "尴尬").is_none_or(|at| at > gang));
+    // 真的在打简拼时，词仍然在单字前面。
+    engine.handle(Key::Escape);
+    type_keys(&mut engine, "zgr");
+    assert!(place(&engine, "中国").unwrap() < place(&engine, "中").unwrap_or(usize::MAX));
+}
+
+/// 同音词很多时，常用单字排在生僻词前面，常用词仍在最前，生僻词也还选得到。
+#[test]
+fn rare_homophones_come_after_common_characters() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/songyan");
+    if !dir.join("ice.bin").exists() {
+        return;
+    }
+    let mut engine = Engine::open(&dir, None, EngineOptions::default()).unwrap();
+    type_keys(&mut engine, "lishi");
+    let place = |text: &str| engine.all_candidates().iter().position(|c| c.text == text).unwrap_or_else(|| panic!("没有 {text}"));
+    assert_eq!(place("历史"), 0);
+    assert!(place("里") < place("砾石"));
+    assert!(place("李") < 21);
+}
+
+/// 选过一次“刚”“哥”，再在“刚”后面选时“哥”排第一；换到“那”后面，仍是更常用的“个”在前。
+#[test]
+fn a_picked_character_leads_only_after_the_same_one() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/songyan");
+    if !dir.join("ice.bin").exists() {
+        return;
+    }
+    let mut engine = Engine::open(&dir, None, EngineOptions::default()).unwrap();
+    type_keys(&mut engine, "gangge");
+    choose(&mut engine, "刚");
+    assert_eq!(choose(&mut engine, "哥").as_deref(), Some("刚哥"));
+    for (keys, head, expected) in [("gangge", "刚", "哥"), ("nage", "那", "个")] {
+        engine.clear_context();
+        type_keys(&mut engine, keys);
+        choose(&mut engine, head);
+        assert_eq!(first(&engine).0, expected, "{keys}");
+        engine.handle(Key::Escape);
+    }
+}
+
+#[test]
+fn initials_starting_with_n_or_m_still_decode() {
+    let mut engine = memory_engine();
+    type_keys(&mut engine, "nh");
+    assert!(engine.all_candidates().iter().take(5).any(|c| c.text == "你好"));
 }

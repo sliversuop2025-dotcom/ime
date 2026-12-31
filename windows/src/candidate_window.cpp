@@ -106,7 +106,7 @@ SIZE CandidateWindow::layout(HDC hdc) {
         const bool current = row == reply_.page;
         const int pill = offset + text_width(hdc, text_font, c.text) + scale(kTextTrailing);
         cells_.push_back({frame, (std::min)((int)(frame.right - frame.left), pill), c.text,
-                          current ? index + 1 : 0, current && index == reply_.highlight, c.source == "user"});
+                          current ? index + 1 : 0, current && index == reply_.highlight, c.source == "user" || c.source == "habit"});
     };
 
     int width = 0;
@@ -226,7 +226,7 @@ void CandidateWindow::paint() {
 
 void CandidateWindow::show(const EngineReply& reply, POINT anchor) {
     reply_ = reply;
-    if (!reply.composing || reply.candidates.empty()) {
+    if ((!reply.composing && !reply.associating) || reply.candidates.empty()) {
         hide();
         return;
     }

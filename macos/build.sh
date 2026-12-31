@@ -12,8 +12,14 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/models" \
 cp "$ROOT/macos/Info.plist" "$APP/Contents/Info.plist"
 cp "$ROOT/macos/zh-Hans.lproj/InfoPlist.strings" "$APP/Contents/Resources/zh-Hans.lproj/"
 cp "$ROOT/macos/en.lproj/InfoPlist.strings" "$APP/Contents/Resources/en.lproj/"
-cp "$ROOT/models/feather/onnx/"*.onnx "$ROOT/models/feather/onnx/"*.json "$APP/Contents/Resources/models/"
-cp "$ROOT/macos/xiaozhi.pdf" "$APP/Contents/Resources/xiaozhi.pdf"
+# 有雾凇 + Songyan 资源（tools/fetch_songyan.sh 生成）就打包它，否则打包知意 Feather。PIME_BACKEND=feather 强制用后者。
+SONGYAN="$ROOT/models/songyan"
+if [[ "${PIME_BACKEND:-songyan}" == "songyan" && -f "$SONGYAN/ice.bin" ]]; then
+  cp "$SONGYAN/ice.bin" "$SONGYAN/"*.sylm "$SONGYAN/"*.sygr "$SONGYAN/en.txt" "$SONGYAN/LICENSE" "$APP/Contents/Resources/models/"
+else
+  cp "$ROOT/models/feather/onnx/"*.onnx "$ROOT/models/feather/onnx/"*.json "$APP/Contents/Resources/models/"
+fi
+cp "$ROOT/macos/xiaozhi.pdf" "$ROOT/macos/xiaozhi_en.pdf" "$APP/Contents/Resources/"
 cp "$ROOT/macos/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 swiftc -O \
@@ -27,6 +33,7 @@ swiftc -O \
   "$ROOT/macos/AppDelegate.swift" \
   "$ROOT/macos/InputController.swift" \
   "$ROOT/macos/CandidatePanel.swift" \
+  "$ROOT/macos/TypingStats.swift" \
   -o "$APP/Contents/MacOS/Xiaozhi"
 
 # 签名证书优先级：Developer ID Application > Apple Development > 本地临时签名。

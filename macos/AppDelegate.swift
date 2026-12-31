@@ -18,7 +18,6 @@ final class EngineHost {
     private(set) var engine: UnsafeMutableRawPointer?
     let panel = CandidatePanel()
     let modeHint = ModeHint()
-    let modeStatus = ModeStatusItem()
     private var clientBundle: String?
 
     /// 切到另一个应用时丢掉上文，免得带到别处。
@@ -29,11 +28,14 @@ final class EngineHost {
         pime_clear_context(engine)
     }
 
+    private var support: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PinyinIME", isDirectory: true)
+    }
+
     func start() {
         guard engine == nil else { return }
         let model = Bundle.main.resourceURL!.appendingPathComponent("models").path
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("PinyinIME", isDirectory: true)
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         let history = support.appendingPathComponent("history.sqlite").path
         engine = model.withCString { m in
@@ -41,6 +43,18 @@ final class EngineHost {
                 pime_open(m, h, 4)
             }
         }
+        if let engine {
+            // 上屏后不推荐下一个词。
+            pime_set_association(engine, false)
+            pime_set_hardware_keyboard(engine, true)
+        }
+        TypingStatsReader.shared.start(directory: support)
+    }
+
+    func setEnglish(_ on: Bool) {
+        guard let engine else { return }
+        pime_set_english(engine, on)
+        panel.hide()
     }
 
     func key(_ name: String, context: String?) -> EngineReply? {
@@ -58,11 +72,6 @@ final class EngineHost {
         guard let engine else { return }
         _ = decode(pime_reset(engine))
         panel.hide()
-    }
-
-    func clearHistory() {
-        guard let engine else { return }
-        pime_clear_history(engine)
     }
 
     private func decode(_ raw: UnsafeMutablePointer<CChar>?) -> EngineReply? {

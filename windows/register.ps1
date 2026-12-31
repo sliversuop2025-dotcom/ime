@@ -8,7 +8,12 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path "$InstallDir\models" | Out-Null
 
 $root = Split-Path -Parent $PSScriptRoot
-Copy-Item "$root\models\feather\onnx\*" "$InstallDir\models\" -Force
+Remove-Item "$InstallDir\models\*" -Force -ErrorAction SilentlyContinue
+if (Test-Path "$root\models\songyan\ice.bin") {
+    Copy-Item "$root\models\songyan\*" "$InstallDir\models\" -Force
+} else {
+    Copy-Item "$root\models\feather\onnx\*" "$InstallDir\models\" -Force
+}
 Copy-Item "$PSScriptRoot\build\Release\PinyinIME.dll" "$InstallDir\PinyinIME.dll" -Force
 Copy-Item "$root\core\target\release\pime-server.exe" "$InstallDir\pime-server.exe" -Force
 

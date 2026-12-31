@@ -27,6 +27,7 @@ final class Prefs {
     static final String POPUP = "popup";
     static final String APPEARANCE = "appearance";
     static final String LEARNING = "learning";
+    static final String JOURNAL = "journal";
     static final String RECENT_EMOJI = "recent_emoji";
 
     private final SharedPreferences store;
@@ -90,6 +91,10 @@ final class Prefs {
 
     boolean learning() {
         return store.getBoolean(LEARNING, true);
+    }
+
+    boolean journal() {
+        return store.getBoolean(JOURNAL, true);
     }
 
     String recentEmoji() {

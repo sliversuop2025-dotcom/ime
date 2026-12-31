@@ -13,7 +13,8 @@ public final class PimeNative {
 
     public static native void nativeClose(long handle);
 
-    public static native String nativeKey(long handle, String key, String context);
+    /** more 为 true 表示后面还有按键在排队：打字和退格只记按键，返回的候选不可用。 */
+    public static native String nativeKey(long handle, String key, String context, boolean more);
 
     public static native String nativeReset(long handle);
 
@@ -30,5 +31,11 @@ public final class PimeNative {
 
     public static native void nativeSetT9(long handle, boolean on);
 
+    /** 英文键盘模式：字母组成单词并给出补全。 */
+    public static native void nativeSetEnglish(long handle, boolean on);
+
     public static native void nativeSetLearning(long handle, boolean on);
+
+    /** 开关输入日志。 */
+    public static native void nativeSetJournal(long handle, boolean on);
 }

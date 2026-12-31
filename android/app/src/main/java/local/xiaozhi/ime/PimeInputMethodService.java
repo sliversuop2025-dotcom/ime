@@ -23,6 +23,8 @@ public final class PimeInputMethodService extends InputMethodService
     /** 密码框、邮箱框等临时用英文键盘，不改用户的设置。 */
     private boolean forceEnglish;
     private boolean numeric;
+    /** 输入框要求不做个性化学习，这里面打的字既不记也不学。 */
+    private boolean privateField;
     /** 当前输入框所属的应用。 */
     private String clientPackage;
 
@@ -31,8 +33,8 @@ public final class PimeInputMethodService extends InputMethodService
         super.onCreate();
         prefs = Prefs.of(this);
         prefs.store().registerOnSharedPreferenceChangeListener(this);
-        EngineHost.shared().setLearning(prefs.learning());
-        EngineHost.shared().setT9(prefs.layout() == Prefs.LAYOUT_NINE);
+        applyRecording();
+        syncLayout();
         EngineHost.shared().start(this, this::onEngineReady);
     }
 
@@ -64,9 +66,16 @@ public final class PimeInputMethodService extends InputMethodService
         super.onStartInput(attribute, restarting);
         forceEnglish = wantsEnglish(attribute);
         numeric = wantsNumbers(attribute);
+        boolean wasPrivate = privateField;
+        privateField = wantsPrivacy(attribute);
         EngineHost.shared().reset(null);
+        applyRecording();
+        // 进出不许学习的输入框时丢掉上文和改动跟踪，里面打的字不带到别处。
+        if (wasPrivate != privateField) {
+            EngineHost.shared().clearContext();
+        }
         clearContextOnSwitch(attribute);
-        EngineHost.shared().setT9(effectiveLayout() == Prefs.LAYOUT_NINE);
+        syncLayout();
     }
 
     /** 切到另一个应用时丢掉上文，免得带到别处。 */
@@ -120,10 +129,10 @@ public final class PimeInputMethodService extends InputMethodService
     public void onSharedPreferenceChanged(SharedPreferences store, String key) {
         if (Strings.CS.equalsAny(key, Prefs.HEIGHT, Prefs.POPUP, Prefs.APPEARANCE)) {
             setInputView(onCreateInputView());
-        } else if (Strings.CS.equals(key, Prefs.LEARNING)) {
-            EngineHost.shared().setLearning(prefs.learning());
+        } else if (Strings.CS.equalsAny(key, Prefs.LEARNING, Prefs.JOURNAL)) {
+            applyRecording();
         } else if (Strings.CS.equals(key, Prefs.LAYOUT)) {
-            EngineHost.shared().setT9(effectiveLayout() == Prefs.LAYOUT_NINE);
+            syncLayout();
             if (keyboard != null && keyboard.layout() != effectiveLayout()) {
                 keyboard.showIdle();
                 keyboard.setLayout(effectiveLayout());
@@ -131,12 +140,28 @@ public final class PimeInputMethodService extends InputMethodService
         }
     }
 
+    private void applyRecording() {
+        EngineHost.shared().setLearning(prefs.learning() && !privateField);
+        EngineHost.shared().setJournal(prefs.journal() && !privateField);
+    }
+
     private int effectiveLayout() {
         return forceEnglish ? Prefs.LAYOUT_ENGLISH : prefs.layout();
     }
 
+    /** 密码框、邮箱框等强制英文时字母直接上屏，不做联想和补全。 */
     private boolean engineInUse() {
-        return effectiveLayout() != Prefs.LAYOUT_ENGLISH && !forceEnglish;
+        return !forceEnglish;
+    }
+
+    private boolean chineseLayoutInUse() {
+        return effectiveLayout() != Prefs.LAYOUT_ENGLISH;
+    }
+
+    /** 让引擎的九宫格、英文模式和当前键盘一致。 */
+    private void syncLayout() {
+        EngineHost.shared().setT9(effectiveLayout() == Prefs.LAYOUT_NINE);
+        EngineHost.shared().setEnglish(effectiveLayout() == Prefs.LAYOUT_ENGLISH);
     }
 
     @Override
@@ -170,7 +195,7 @@ public final class PimeInputMethodService extends InputMethodService
                 ic.commitText(pending, 1);
             }
             ic.commitText(text, 1);
-            if (keyboard != null && keyboard.composing()) {
+            if (keyboard != null && (keyboard.composing() || keyboard.associating())) {
                 keyboard.showIdle();
             }
         });
@@ -188,7 +213,8 @@ public final class PimeInputMethodService extends InputMethodService
 
     @Override
     public void clearComposing() {
-        EngineHost.shared().reset((reply, latest) -> {
+        // 用户自己点的重输，和输入法收尾时的重置分开。
+        EngineHost.shared().key("escape", contextBeforeCursor(), (reply, latest) -> {
             if (keyboard != null) {
                 keyboard.showIdle();
             }
@@ -197,9 +223,9 @@ public final class PimeInputMethodService extends InputMethodService
 
     @Override
     public void selectLayout(int layout) {
-        if (layout == Prefs.LAYOUT_ENGLISH) {
-            // 切到英文前把打了一半的拼音原样上屏。
-            EngineHost.shared().key("enter", contextBeforeCursor(), (reply, latest) -> {
+        if ((layout == Prefs.LAYOUT_ENGLISH) != (effectiveLayout() == Prefs.LAYOUT_ENGLISH)) {
+            // 中英切换前把打了一半的拼音或单词原样上屏。
+            EngineHost.shared().key("auto:enter", contextBeforeCursor(), (reply, latest) -> {
                 InputConnection ic = getCurrentInputConnection();
                 if (ic != null && reply != null && reply.hasCommit()) {
                     ic.commitText(reply.commit, 1);
@@ -210,7 +236,7 @@ public final class PimeInputMethodService extends InputMethodService
         boolean same = prefs.layout() == layout;
         prefs.setLayout(layout);
         if (same) {
-            EngineHost.shared().setT9(layout == Prefs.LAYOUT_NINE);
+            syncLayout();
         }
         if (keyboard != null) {
             keyboard.showIdle();
@@ -248,7 +274,7 @@ public final class PimeInputMethodService extends InputMethodService
         if (!latest || keyboard == null) {
             return;
         }
-        if (reply.composing) {
+        if (reply.composing || reply.associating) {
             keyboard.showReply(reply);
             return;
         }
@@ -275,7 +301,7 @@ public final class PimeInputMethodService extends InputMethodService
             return;
         }
         if (key.length() == 1) {
-            if (engineInUse()) {
+            if (chineseLayoutInUse()) {
                 String mapped = Punct.chinese(key.charAt(0));
                 if (StringUtils.isNotEmpty(mapped)) {
                     ic.commitText(mapped, 1);
@@ -355,6 +381,10 @@ public final class PimeInputMethodService extends InputMethodService
                 || variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
                 || variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
                 || variation == InputType.TYPE_TEXT_VARIATION_URI;
+    }
+
+    private static boolean wantsPrivacy(EditorInfo info) {
+        return info != null && (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
     }
 
     private static boolean wantsNumbers(EditorInfo info) {

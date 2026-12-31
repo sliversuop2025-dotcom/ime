@@ -7,10 +7,12 @@ use std::ptr;
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};
-use serde_json::json;
 
 use crate::engine::{Engine, Key, KeyResult};
-use crate::ffi::{parse_key, pime_clear_context, pime_clear_history, pime_close, pime_open, result_json};
+use crate::ffi::{
+    mobile_json, mobile_step, pime_clear_context, pime_clear_history, pime_close, pime_open, pime_set_english,
+    pime_set_journal,
+};
 
 fn jstring_to_cstring(env: &mut JNIEnv, value: &JString) -> Option<CString> {
     if value.is_null() {
@@ -26,14 +28,8 @@ fn respond(env: &mut JNIEnv, handle: jlong, operation: impl FnOnce(&mut Engine) 
         return ptr::null_mut();
     };
     let result = operation(engine);
-    let mut value = result_json(&result);
-    value["all"] = engine.all_candidates().iter().map(|c| json!({"text": c.text, "units": c.units, "source": c.source})).collect();
-    value["syllables"] = json!(engine.syllables());
+    let value = mobile_json(engine, &result);
     env.new_string(value.to_string()).map(|s| s.into_raw()).unwrap_or(ptr::null_mut())
-}
-
-fn current(engine: &mut Engine) -> KeyResult {
-    KeyResult { handled: false, commit: None, snapshot: engine.snapshot() }
 }
 
 fn engine_ptr(handle: jlong) -> *mut Engine {
@@ -72,20 +68,15 @@ pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativeKey(
     handle: jlong,
     key: JString,
     context: JString,
+    more: jboolean,
 ) -> jstring {
     let Some(key) = jstring_to_cstring(&mut env, &key) else {
         return ptr::null_mut();
     };
     let context = if context.is_null() { None } else { jstring_to_cstring(&mut env, &context) };
     respond(&mut env, handle, |engine| {
-        if let Some(text) = context.as_ref().and_then(|c| c.to_str().ok()) {
-            engine.set_context(text);
-        }
-        // 空按键只返回当前状态。
-        match key.to_str().ok().and_then(parse_key) {
-            Some(key) => engine.handle(key),
-            None => current(engine),
-        }
+        let context = context.as_ref().and_then(|c| c.to_str().ok());
+        mobile_step(engine, key.to_str().unwrap_or_default(), context, more != 0)
     })
 }
 
@@ -118,7 +109,7 @@ pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativeReset(
     _class: JClass,
     handle: jlong,
 ) -> jstring {
-    respond(&mut env, handle, |engine| engine.handle(Key::Escape))
+    respond(&mut env, handle, |engine| engine.handle_auto(Key::Escape))
 }
 
 #[unsafe(no_mangle)]
@@ -130,6 +121,18 @@ pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativeSetT9(
 ) {
     if let Some(engine) = unsafe { engine_ptr(handle).as_mut() } {
         engine.set_t9(on != 0);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativeSetEnglish(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    on: jboolean,
+) {
+    if handle != 0 {
+        pime_set_english(engine_ptr(handle), on != 0);
     }
 }
 
@@ -164,5 +167,17 @@ pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativeClearHistory(
 ) {
     if handle != 0 {
         pime_clear_history(engine_ptr(handle));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativeSetJournal(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    on: jboolean,
+) {
+    if handle != 0 {
+        pime_set_journal(engine_ptr(handle), on != 0);
     }
 }

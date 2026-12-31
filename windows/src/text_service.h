@@ -35,6 +35,11 @@ public:
 private:
     bool chinese_ = true;
     bool composing_ = false;
+    bool associating_ = false;
+    // 当前联想行里有几个词，决定哪些数字键归输入法。
+    size_t association_count_ = 0;
+    // 刚打的是不是数字，"3.14" 里的点不换成句号。
+    bool after_digit_ = false;
     bool shift_down_ = false;
     bool shift_alone_ = false;
     ULONGLONG shift_time_ = 0;
@@ -48,6 +53,8 @@ private:
     DWORD key_sink_cookie_ = TF_INVALID_COOKIE;
 
     bool wants_key(WPARAM wParam) const;
+    bool keeps_association(WPARAM wParam) const;
+    void dismiss_association();
     void toggle_language(ITfContext* pic);
     bool on_key(ITfContext* pic, WPARAM wParam);
     std::string key_name(WPARAM wParam) const;

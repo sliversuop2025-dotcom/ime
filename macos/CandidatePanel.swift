@@ -1,4 +1,3 @@
-import Carbon
 import Cocoa
 import InputMethodKit
 
@@ -134,40 +133,6 @@ final class ModeHint {
     }
 }
 
-/// 菜单栏里的中英标识，只在当前输入法是小智时显示。
-final class ModeStatusItem: NSObject {
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-
-    override init() {
-        super.init()
-        show(chinese: true)
-        // 本进程常年在后台，通知要立即送达。
-        DistributedNotificationCenter.default().addObserver(
-            self,
-            selector: #selector(inputSourceChanged),
-            name: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
-            object: nil,
-            suspensionBehavior: .deliverImmediately
-        )
-        inputSourceChanged()
-    }
-
-    func show(chinese: Bool) {
-        item.button?.title = chinese ? "中" : "英"
-    }
-
-    @objc private func inputSourceChanged() {
-        let source = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
-        guard let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID),
-              let bundle = Bundle.main.bundleIdentifier else {
-            item.isVisible = false
-            return
-        }
-        let id = Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
-        item.isVisible = id.hasPrefix(bundle)
-    }
-}
-
 /// 自己画候选项，并记下每块的位置供鼠标点选。
 private final class CandidateView: NSView {
     private struct Cell {
@@ -279,7 +244,7 @@ private final class CandidateView: NSView {
             text: candidate.text,
             number: current ? index + 1 : nil,
             selected: current && index == reply.highlight,
-            learned: candidate.source == "user",
+            learned: candidate.source == "user" || candidate.source == "habit",
             key: "pick:\(row):\(index)"
         )
     }

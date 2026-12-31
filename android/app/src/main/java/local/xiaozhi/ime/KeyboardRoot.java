@@ -54,6 +54,8 @@ final class KeyboardRoot extends FrameLayout implements KeyView.Bubble {
     private int layout;
 
     private boolean composing;
+    /** 上屏后联想的词占着候选栏，没有预编辑文字。 */
+    private boolean associating;
     private String preedit = StringUtils.EMPTY;
     private String status = StringUtils.EMPTY;
     private String enterLabel = "换行";
@@ -112,6 +114,10 @@ final class KeyboardRoot extends FrameLayout implements KeyView.Bubble {
 
     boolean composing() {
         return composing;
+    }
+
+    boolean associating() {
+        return associating;
     }
 
     String preedit() {
@@ -231,6 +237,7 @@ final class KeyboardRoot extends FrameLayout implements KeyView.Bubble {
 
     void showReply(EngineReply reply) {
         composing = reply.composing;
+        associating = reply.associating;
         // 按样板显示成 ni'hao；已经选定的汉字后面不加撇号。
         preedit = StringUtils.defaultString(reply.preedit).replace(' ', '\'').replaceAll("(?<=\\p{IsHan})'", "");
         candidates = reply.all;
@@ -246,6 +253,7 @@ final class KeyboardRoot extends FrameLayout implements KeyView.Bubble {
 
     void showIdle() {
         composing = false;
+        associating = false;
         preedit = StringUtils.EMPTY;
         candidates = Collections.emptyList();
         syllables = Collections.emptyList();
@@ -259,7 +267,7 @@ final class KeyboardRoot extends FrameLayout implements KeyView.Bubble {
     }
 
     private void refreshHeader() {
-        if (composing) {
+        if (composing || associating) {
             header.showCandidates(preedit, candidates, highlight);
         } else if (StringUtils.isNotEmpty(status)) {
             header.showStatus(status);

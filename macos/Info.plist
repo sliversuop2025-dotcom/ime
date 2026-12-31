@@ -21,7 +21,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>LSMinimumSystemVersion</key>
@@ -73,10 +73,38 @@
 					<string>Hans</string>
 				</array>
 			</dict>
+			<key>local.xiaozhi.inputmethod.xiaozhi.english</key>
+			<dict>
+				<key>TISInputSourceID</key>
+				<string>local.xiaozhi.inputmethod.xiaozhi.english</string>
+				<key>TISIntendedLanguage</key>
+				<string>zh-Hans</string>
+				<key>tsInputModeDefaultStateKey</key>
+				<false/>
+				<key>TISIconIsTemplate</key>
+				<true/>
+				<key>tsInputModeIsVisibleKey</key>
+				<true/>
+				<key>tsInputModePrimaryInScriptKey</key>
+				<false/>
+				<key>tsInputModeScriptKey</key>
+				<string>smSimpChinese</string>
+				<key>tsInputModeMenuIconFileKey</key>
+				<string>xiaozhi_en.pdf</string>
+				<key>tsInputModeAlternateMenuIconFileKey</key>
+				<string>xiaozhi_en.pdf</string>
+				<key>tsInputModePaletteIconFileKey</key>
+				<string>xiaozhi_en.pdf</string>
+				<key>tsInputModeCharacterRepertoireKey</key>
+				<array>
+					<string>Hans</string>
+				</array>
+			</dict>
 		</dict>
 		<key>tsVisibleInputModeOrderedArrayKey</key>
 		<array>
 			<string>local.xiaozhi.inputmethod.xiaozhi.pinyin</string>
+			<string>local.xiaozhi.inputmethod.xiaozhi.english</string>
 		</array>
 	</dict>
 	<key>NSHumanReadableCopyright</key>

@@ -27,6 +27,58 @@ pub struct Vocab {
     pub context_prefix: String,
     pub max_slots: usize,
     pub vocab_size: usize,
+    /// 联想下一词用的 token 表。模型目录里没有 next_rows.json 时为空，不做联想和英文补全。
+    pub next: Option<NextRows>,
+}
+
+/// 联想时每种语言允许写的 token 和它们的文字。
+pub struct NextRows {
+    pub end: usize,
+    pub max_word_tokens: usize,
+    /// 中文词的 token，含结束符。
+    pub zh: Vec<usize>,
+    /// 英文词开头的 token（带前导空格）。
+    pub en_start: Vec<usize>,
+    /// 英文词后续的 token。
+    pub en_cont: Vec<usize>,
+    pub text_zh: Vec<String>,
+    pub text_en: Vec<String>,
+}
+
+impl NextRows {
+    fn load(dir: &Path) -> Result<Option<Self>> {
+        let path = dir.join("next_rows.json");
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(path).context("next_rows.json")?;
+        let v: Value = serde_json::from_str(&raw)?;
+        let ids = |key: &str| -> Result<Vec<usize>> {
+            Ok(v[key]
+                .as_array()
+                .ok_or_else(|| anyhow!("next_rows.json: {key} missing"))?
+                .iter()
+                .filter_map(|x| x.as_u64().map(|x| x as usize))
+                .collect())
+        };
+        let texts = |key: &str| -> Result<Vec<String>> {
+            Ok(v[key]
+                .as_array()
+                .ok_or_else(|| anyhow!("next_rows.json: {key} missing"))?
+                .iter()
+                .map(|x| x.as_str().unwrap_or_default().to_string())
+                .collect())
+        };
+        Ok(Some(Self {
+            end: v["end"].as_u64().unwrap_or(EOS as u64) as usize,
+            max_word_tokens: v["max_word_tokens"].as_u64().unwrap_or(6) as usize,
+            zh: ids("zh")?,
+            en_start: ids("en_start")?,
+            en_cont: ids("en_cont")?,
+            text_zh: texts("text_zh")?,
+            text_en: texts("text_en")?,
+        }))
+    }
 }
 
 impl Vocab {
@@ -100,6 +152,7 @@ impl Vocab {
             context_prefix: v["context_prefix"].as_str().unwrap_or("已输入的上文: ").to_string(),
             max_slots: v["max_slots"].as_u64().unwrap_or(24) as usize,
             vocab_size,
+            next: NextRows::load(dir)?,
         })
     }
 

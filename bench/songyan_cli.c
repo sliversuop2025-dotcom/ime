@@ -1,6 +1,10 @@
-/* Benchmark driver for the songyan .sylm runtime: constrained pinyin generation.
- * stdin lines:  context <TAB> syl1,syl2,... <TAB> allowed1 <TAB> allowed2 ...
- * stdout lines: ms <TAB> text1 <TAB> text2 ...   (best first, up to top_k)
+/* Benchmark driver for the songyan .sylm runtime.
+ * Default mode, constrained pinyin generation:
+ *   stdin lines:  context <TAB> syl1,syl2,... <TAB> allowed1 <TAB> allowed2 ...
+ *   stdout lines: ms <TAB> text1 <TAB> text2 ...   (best first, up to top_k)
+ * With `score` as the second argument, candidate scoring:
+ *   stdin lines:  context <TAB> candidate1 <TAB> candidate2 ...
+ *   stdout lines: ms <TAB> score1 <TAB> score2 ...   (summed log-probability, input order)
  */
 #include "songyan_lm.h"
 
@@ -18,9 +22,45 @@ static double now_ms(void) {
   return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
 }
 
+static void score_lines(sylm_session_t* session) {
+  char* line = NULL;
+  size_t cap = 0;
+  ssize_t len;
+  const char** candidates = NULL;
+  float* scores = NULL;
+  size_t room = 0;
+  while ((len = getline(&line, &cap, stdin)) > 0) {
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+    const char* context = line;
+    size_t n = 0;
+    char* cur = strchr(line, '\t');
+    while (cur) {
+      *cur++ = '\0';
+      if (n == room) {
+        room = room ? room * 2 : 256;
+        candidates = realloc(candidates, room * sizeof *candidates);
+        scores = realloc(scores, room * sizeof *scores);
+      }
+      candidates[n++] = cur;
+      cur = strchr(cur, '\t');
+    }
+    double t0 = now_ms();
+    int failed = sylm_session_set_context(session, context, strlen(context)) < 0 ||
+                 (n > 0 && sylm_score_candidates(session, candidates, n, scores, 0) != 0);
+    double ms = now_ms() - t0;
+    printf("%.3f", ms);
+    for (size_t i = 0; !failed && i < n; ++i) printf("\t%.5f", scores[i]);
+    printf("\n");
+    fflush(stdout);
+  }
+  free(candidates);
+  free(scores);
+  free(line);
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) {
-    fprintf(stderr, "usage: songyan_cli model.sylm\n");
+    fprintf(stderr, "usage: songyan_cli model.sylm [score]\n");
     return 1;
   }
   sylm_model_t* model = sylm_model_load_mmap(argv[1]);
@@ -29,6 +69,12 @@ int main(int argc, char** argv) {
     return 1;
   }
   sylm_session_t* session = sylm_session_create(model);
+  if (argc > 2 && strcmp(argv[2], "score") == 0) {
+    score_lines(session);
+    sylm_session_free(session);
+    sylm_model_free(model);
+    return 0;
+  }
   char* line = NULL;
   size_t cap = 0;
   ssize_t len;

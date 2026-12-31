@@ -15,12 +15,14 @@ fn default_model_dir() -> PathBuf {
     }
     let exe = std::env::current_exe().ok();
     let candidates = [
+        PathBuf::from("models/songyan"),
+        PathBuf::from("../models/songyan"),
         PathBuf::from("models/feather/onnx"),
         PathBuf::from("../models/feather/onnx"),
         exe.and_then(|e| e.parent().map(|p| p.join("models"))).unwrap_or_default(),
         PathBuf::from("/Library/Input Methods/小智.app/Contents/Resources/models"),
     ];
-    candidates.into_iter().find(|p| p.join("laya.feather.onnx").exists()).unwrap_or_else(|| PathBuf::from("models/feather/onnx"))
+    candidates.into_iter().find(|p| p.join("ice.bin").exists() || p.join("laya.feather.onnx").exists()).unwrap_or_else(|| PathBuf::from("models/feather/onnx"))
 }
 
 fn default_history() -> PathBuf {
@@ -42,7 +44,7 @@ fn show(engine: &Engine) {
         .candidates
         .iter()
         .enumerate()
-        .map(|(i, c)| format!("{}.{}{}", i + 1, c.text, if c.source == "user" { "*" } else { "" }))
+        .map(|(i, c)| format!("{}.{}{}", i + 1, c.text, if matches!(c.source, "user" | "habit") { "*" } else { "" }))
         .collect();
     println!("  {}  [{}/{}]", line.join("  "), s.page + 1, s.pages);
 }
@@ -101,7 +103,8 @@ fn main() -> anyhow::Result<()> {
         i += 1;
     }
     let t0 = Instant::now();
-    let options = EngineOptions { threads, beam, ..Default::default() };
+    // 命令行多用来试打和压测，不写输入日志。
+    let options = EngineOptions { threads, beam, journal: false, ..Default::default() };
     let mut engine = Engine::open(&model, history.as_deref(), options)?;
     eprintln!("模型加载 {:.0} ms（{}）", t0.elapsed().as_secs_f64() * 1000.0, model.display());
     engine.set_context(&context);

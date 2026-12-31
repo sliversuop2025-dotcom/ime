@@ -1,5 +1,6 @@
 #include "text_service.h"
 
+#include <cstring>
 #include <string>
 
 extern LONG g_locks;
@@ -11,6 +12,23 @@ constexpr ULONGLONG kShiftTapMs = 500;
 bool shortcut_modifier_down() {
     return ((GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0;
 }
+
+// 按当前键盘布局和 Shift 状态，这个键打出的可见 ASCII 字符；不是可见字符时返回 0。
+char typed_char(WPARAM wParam) {
+    BYTE state[256]{};
+    WCHAR typed[4]{};
+    const UINT scan = MapVirtualKeyW((UINT)wParam, MAPVK_VK_TO_VSC);
+    if (GetKeyboardState(state) && ToUnicode((UINT)wParam, scan, state, typed, 4, 0) == 1 && typed[0] > 0x20 &&
+        typed[0] < 0x7f) {
+        return (char)typed[0];
+    }
+    return 0;
+}
+
+// 中文模式下引擎会换成中文标点的字符，和引擎里的对照表一致。
+bool chinese_punct(char c) { return c && std::strchr(",.?!;:()\\<>\"'[]^_", c); }
+
+bool keeps_ascii_after_digit(char c) { return c == '.' || c == ',' || c == ':'; }
 }  // namespace
 
 TextService::TextService() { InterlockedIncrement(&g_locks); }
@@ -74,24 +92,45 @@ STDMETHODIMP TextService::Deactivate() {
     return S_OK;
 }
 
-STDMETHODIMP TextService::OnSetFocus(BOOL) { return S_OK; }
+STDMETHODIMP TextService::OnSetFocus(BOOL foreground) {
+    if (!foreground) dismiss_association();
+    return S_OK;
+}
+
+// 联想期间只有空格、Esc 和有对应词的数字键归输入法。
+bool TextService::keeps_association(WPARAM wParam) const {
+    if (shortcut_modifier_down()) return false;
+    if (wParam == VK_SPACE || wParam == VK_ESCAPE) return true;
+    if (wParam < '0' || wParam > '9' || (GetKeyState(VK_SHIFT) & 0x8000)) return false;
+    const size_t index = wParam == '0' ? 9 : static_cast<size_t>(wParam - '1');
+    return index < association_count_;
+}
+
+void TextService::dismiss_association() {
+    if (!associating_) return;
+    associating_ = false;
+    pipe_.reset();
+    window_.hide();
+}
 
 bool TextService::wants_key(WPARAM wParam) const {
     // Ctrl、Alt、Win 组合是应用快捷键。
-    if (!chinese_ || shortcut_modifier_down()) return false;
+    if (shortcut_modifier_down()) return false;
+    // 英文模式没在打字时只接字母。
+    if (!chinese_ && !composing_ && !associating_) return wParam >= 'A' && wParam <= 'Z';
     if (wParam == VK_SHIFT || wParam == VK_BACK || wParam == VK_RETURN || wParam == VK_ESCAPE ||
         wParam == VK_SPACE || wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_UP || wParam == VK_DOWN || wParam == VK_PRIOR ||
         wParam == VK_NEXT || wParam == VK_DELETE) {
         return true;
     }
-    // 没在打拼音时，Shift 加字母是要打大写，交给应用。
-    if (wParam >= 'A' && wParam <= 'Z') return composing_ || !(GetKeyState(VK_SHIFT) & 0x8000);
-    if (wParam >= '0' && wParam <= '9') return true;
-    if (wParam == VK_OEM_1 || wParam == VK_OEM_COMMA || wParam == VK_OEM_PERIOD || wParam == VK_OEM_2 ||
-        wParam == VK_OEM_7 || wParam == VK_OEM_4 || wParam == VK_OEM_6) {
-        return true;
-    }
-    return false;
+    // 中文模式没在打拼音时，Shift 加字母是要打大写，交给应用。
+    if (wParam >= 'A' && wParam <= 'Z') return !chinese_ || composing_ || !(GetKeyState(VK_SHIFT) & 0x8000);
+    const char c = typed_char(wParam);
+    if (!c) return false;
+    // 打到一半时可见字符都接住，漏给应用会插在没上屏的内容中间。
+    if (composing_) return true;
+    if (c >= '0' && c <= '9') return true;
+    return chinese_ && chinese_punct(c) && !(after_digit_ && keeps_ascii_after_digit(c));
 }
 
 STDMETHODIMP TextService::OnTestKeyDown(ITfContext*, WPARAM wParam, LPARAM lParam, BOOL* eaten) {
@@ -106,9 +145,16 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext*, WPARAM wParam, LPARAM lPara
         return S_OK;
     }
     if (shift_down_) shift_alone_ = false;
-    if ((wParam >= 'A' && wParam <= 'Z') || composing_) {
+    const bool letter = wParam >= 'A' && wParam <= 'Z';
+    // 退格、回车、方向键等收起联想后交给应用；接下来要打的字母由引擎自己收起。
+    if (associating_ && !keeps_association(wParam) && !(letter && wants_key(wParam))) dismiss_association();
+    const char c = letter ? 0 : typed_char(wParam);
+    // 没在打字时的标点也要接住，换成中文标点。
+    const bool punct = chinese_ && !composing_ && chinese_punct(c);
+    if (letter || composing_ || associating_ || punct) {
         *eaten = wants_key(wParam) ? TRUE : FALSE;
     }
+    if (!keeps_ascii_after_digit(c)) after_digit_ = !composing_ && c >= '0' && c <= '9';
     return S_OK;
 }
 
@@ -124,14 +170,17 @@ STDMETHODIMP TextService::OnTestKeyUp(ITfContext* pic, WPARAM wParam, LPARAM, BO
 }
 
 void TextService::toggle_language(ITfContext* pic) {
-    // 打到一半的拼音原样上屏，当英文用。
+    // 打到一半的拼音或单词原样上屏。
     if (composing_ && pic) {
-        EngineReply reply = pipe_.key("enter", L"");
+        EngineReply reply = pipe_.key("auto:enter", L"");
         composing_ = reply.composing;
+        associating_ = reply.associating;
         if (reply.handled) apply(pic, reply);
     }
+    dismiss_association();
     window_.hide();
     chinese_ = !chinese_;
+    pipe_.set_english(!chinese_);
 }
 
 std::string TextService::key_name(WPARAM wParam) const {
@@ -149,19 +198,18 @@ std::string TextService::key_name(WPARAM wParam) const {
         case VK_DELETE: return "delete";
         default: break;
     }
-    if (wParam >= 'A' && wParam <= 'Z') return std::string(1, (char)(wParam - 'A' + 'a'));
-    if (wParam >= '0' && wParam <= '9') return std::string(1, (char)wParam);
-    if (wParam == VK_OEM_COMMA) return ",";
-    if (wParam == VK_OEM_PERIOD) return ".";
-    if (wParam == VK_OEM_2) return "/";
-    if (wParam == VK_OEM_1) return ";";
-    if (wParam == VK_OEM_7) return "'";
-    return "";
+    // 中文模式的字母按拼音传小写；打到一半按着 Shift 的是在打英文。
+    if (chinese_ && wParam >= 'A' && wParam <= 'Z' && !(composing_ && (GetKeyState(VK_SHIFT) & 0x8000))) {
+        return std::string(1, (char)(wParam - 'A' + 'a'));
+    }
+    // 其余按实际打出的字符传，保留大小写和 Shift 打出的符号。
+    const char c = typed_char(wParam);
+    return c ? std::string(1, c) : "";
 }
 
 STDMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* eaten) {
     *eaten = FALSE;
-    if (!chinese_ || wParam == VK_SHIFT) return S_OK;
+    if (wParam == VK_SHIFT) return S_OK;
     if (!wants_key(wParam)) return S_OK;
     *eaten = on_key(pic, wParam) ? TRUE : FALSE;
     return S_OK;
@@ -200,7 +248,12 @@ bool TextService::on_key(ITfContext* pic, WPARAM wParam) {
     if (name.empty()) return false;
     // 密码框不读上文。普通编辑框取光标前的文字，这里用空串让引擎退回已上屏内容。
     EngineReply reply = pipe_.key(name, L"");
-    if (!reply.handled) return false;
+    associating_ = reply.associating;
+    association_count_ = reply.candidates.size();
+    if (!reply.handled) {
+        if (!reply.composing && !reply.associating) window_.hide();
+        return false;
+    }
     composing_ = reply.composing;
     apply(pic, reply);
     return true;
@@ -266,10 +319,8 @@ HRESULT EditSession::DoEditSession(TfEditCookie cookie) {
             insert->Release();
         }
     }
-    if (!composing_) {
-        svc_->OnCompositionTerminated(cookie, nullptr);
-        return S_OK;
-    }
+    // 这里不能走 OnCompositionTerminated：它会让引擎放弃输入，刚出来的联想也跟着没了。
+    if (!composing_) return S_OK;
     TF_SELECTION sel{};
     ULONG fetched = 0;
     if (FAILED(ctx_->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || !sel.range) return S_OK;

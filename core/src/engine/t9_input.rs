@@ -10,8 +10,6 @@ use crate::lattice::Hit;
 use crate::segment::Unit;
 use crate::t9::{Pattern, to_digits};
 
-/// 每个按键位置保留的路径数。
-const WIDTH: usize = 10;
 /// 再长的输入不再接收数字。
 const MAX_KEYS: usize = 48;
 const MAX_SYLLABLES: usize = 16;
@@ -41,7 +39,7 @@ impl Engine {
         }
         self.reset();
         self.t9 = on;
-        self.model.lm = Default::default();
+        self.model.reset_cache();
     }
 
     pub fn set_learning(&mut self, on: bool) {
@@ -60,6 +58,8 @@ impl Engine {
 
     /// 按 `all_candidates` 里的序号选词。
     pub fn select_index(&mut self, index: usize) -> KeyResult {
+        self.flush();
+        self.typing.other_key(self.composing());
         let commit = self.select_at(index);
         self.finish_with(true, commit)
     }
@@ -75,6 +75,7 @@ impl Engine {
                 self.refresh();
             }
         }
+        self.flush();
         self.finish_with(true, None)
     }
 
@@ -103,7 +104,9 @@ impl Engine {
             Key::Enter if self.composing() => {
                 // “确定”上屏当前显示的拼音。
                 let chosen: String = self.chosen.iter().map(|(t, _)| t.as_str()).collect();
-                commit = Some(chosen + &spelling(&self.units));
+                let text = chosen + &spelling(&self.units);
+                self.finish(text.clone(), Vec::new(), "enter", false);
+                commit = Some(text);
                 self.reset();
             }
             Key::DeleteCandidate if self.composing() => {
@@ -111,7 +114,9 @@ impl Engine {
                     let text = self.candidates[index].text.clone();
                     let units = self.spellings.get(index).cloned().unwrap_or_default();
                     self.history.delete(&units, &text);
-                    self.history.forget_inputs(&self.keys, &unit_key(&units), &text);
+                    let key = self.habit_key(&self.keys);
+                    self.history.forget_inputs(&key, &unit_key(&units), &text);
+                    self.log_forget(&key, &text, &unit_key(&units));
                     self.refresh();
                 }
             }
@@ -123,6 +128,8 @@ impl Engine {
     fn t9_backspace(&mut self) {
         if self.keys.is_empty() {
             // 撤回上一次选词，按键退回数字。
+            self.picks.pop();
+            self.raw_parts.pop();
             if let Some((_, units)) = self.chosen.pop() {
                 self.keys = to_digits(&spelling(&units));
             }
@@ -144,7 +151,7 @@ impl Engine {
         let pattern = Pattern::new(segment);
         let mut full: Vec<&str> = Vec::new();
         let mut letters: Vec<&str> = Vec::new();
-        for unit in &self.model.vocab.units {
+        for unit in self.model.units() {
             let (kind, text) = unit.split_at(unit.len().min(2));
             if pattern.matches(0, text).is_none() {
                 continue;
@@ -184,7 +191,7 @@ impl Engine {
         self.syllables = self.syllable_options();
         let context = self.full_context();
         let cancel = Some((self.generation.as_ref(), generation));
-        let lattice = self.model.lattice(&context, &self.keys, WIDTH, cancel).unwrap_or_default();
+        let lattice = self.model.lattice(&context, &self.keys, self.options.width, cancel).unwrap_or_default();
         let whole = Pattern::new(&self.keys).len();
         let best: Vec<Unit> = lattice.sentences.first().map(|h| h.units.clone()).unwrap_or_default();
         self.units = if best.is_empty() { vec![Unit { kind: 'p', text: self.keys.clone() }] } else { best.clone() };
@@ -219,7 +226,7 @@ impl Engine {
                 add(target, &entry.text, units, "user");
             }
         }
-        let window = &best[..best.len().min(self.model.vocab.max_slots)];
+        let window = &best[..best.len().min(self.model.max_slots())];
         let same_reading: Vec<Hit> = self
             .model
             .first_tokens(&context, window, 24)
@@ -227,7 +234,7 @@ impl Engine {
             .into_iter()
             .map(|s| {
                 let n = s.text.chars().count();
-                Hit { text: s.text, units: window[..n.min(window.len())].to_vec(), score: s.score }
+                Hit { text: s.text, units: window[..n.min(window.len())].to_vec(), score: s.score, errors: 0 }
             })
             .collect();
         for hit in same_reading.iter().chain(&lattice.openings) {
@@ -246,6 +253,7 @@ impl Engine {
             out.push((Candidate { text: self.keys.clone(), units: 0, source: "raw" }, Vec::new()));
         }
         (self.candidates, self.spellings) = out.into_iter().unzip();
+        self.prefer_common_chars();
     }
 }
 
@@ -257,7 +265,7 @@ mod tests {
     use crate::engine::EngineOptions;
 
     fn engine() -> Engine {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/feather/onnx");
+        let dir = std::env::var_os("PIME_MODEL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../models/feather/onnx"));
         let mut engine = Engine::open(&dir, None, EngineOptions::default()).unwrap();
         engine.set_t9(true);
         engine

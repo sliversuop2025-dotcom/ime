@@ -1,0 +1,13 @@
+[package]
+name = "songyan_eval"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+pime_core = { path = "../../core" }
+
+[workspace]
+
+[profile.release]
+codegen-units = 1

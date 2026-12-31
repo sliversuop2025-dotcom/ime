@@ -1,0 +1,33 @@
+     Running unittests src/lib.rs (/tmp/claude-1000/s/293359074044/scratchpad/target_test/release/build/pime_core/17839fa39f221c22/out/pime_core-17839fa39f221c22)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.23s
+     Running unittests src/bin/pime.rs (/tmp/claude-1000/s/293359074044/scratchpad/target_test/release/build/pime_core/72b55c2718a17c05/out/pime-72b55c2718a17c05)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests ../server/src/main.rs (/tmp/claude-1000/s/293359074044/scratchpad/target_test/release/build/pime_core/98bf888f7aeb54b5/out/pime_server-98bf888f7aeb54b5)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/bin/probe.rs (/tmp/claude-1000/s/293359074044/scratchpad/target_test/release/build/pime_core/1103e73349058d7d/out/probe-1103e73349058d7d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/bin/probe2.rs (/tmp/claude-1000/s/293359074044/scratchpad/target_test/release/build/pime_core/9d9af33824368ec7/out/probe2-9d9af33824368ec7)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/decode.rs (/tmp/claude-1000/s/293359074044/scratchpad/target_test/release/build/pime_core/1e97b1a535192e70/out/decode-1e97b1a535192e70)
+test composition_matches_reference ... FAILED
+test segmentation ... FAILED
+test single_key_mistakes_are_corrected ... FAILED
+thread 'composition_matches_reference' (64112) panicked at tests/decode.rs:62:52:
+thread 'segmentation' (64136) panicked at tests/decode.rs:26:48:
+thread 'single_key_mistakes_are_corrected' (64138) panicked at tests/decode.rs:275:9:
+test result: FAILED. 19 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.39s
+     Running tests/habits.rs (/tmp/claude-1000/s/293359074044/scratchpad/target_test/release/build/pime_core/fc86fefa6800e7b7/out/habits-fc86fefa6800e7b7)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.82s
+     Running tests/keyboard.rs (/tmp/claude-1000/s/293359074044/scratchpad/target_test/release/build/pime_core/9b7b3ef3ce0e2b34/out/keyboard-9b7b3ef3ce0e2b34)
+test punctuation_is_chinese ... FAILED
+test hyphen_keeps_english_word_whole ... FAILED
+test numbers_keep_ascii_separators ... FAILED
+test backspace_over_hyphen_returns_to_pinyin ... FAILED
+thread 'punctuation_is_chinese' (64201) panicked at tests/keyboard.rs:12:39:
+thread 'hyphen_keeps_english_word_whole' (64199) panicked at tests/keyboard.rs:12:39:
+thread 'numbers_keep_ascii_separators' (64200) panicked at tests/keyboard.rs:12:39:
+thread 'backspace_over_hyphen_returns_to_pinyin' (64198) panicked at tests/keyboard.rs:12:39:
+test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/queued.rs (/tmp/claude-1000/s/293359074044/scratchpad/target_test/release/build/pime_core/1084714d31634b14/out/queued-1084714d31634b14)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.07s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

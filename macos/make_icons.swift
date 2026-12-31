@@ -25,8 +25,9 @@ func drawCentered(_ text: String, font: NSFont, color: NSColor, in rect: NSRect,
     str.draw(at: origin)
 }
 
-/// 菜单栏图标是模板图：系统只看透明度、自己上色，所以字必须从底块里镂空。
-func writeMenuPDF(to url: URL) {
+/// 菜单栏图标是模板图：系统只看透明度、自己上色。
+/// 中文是实心底块、字镂空；英文是空心边框、字实心。
+func writeMenuPDF(to url: URL, outlined: Bool) {
     let data = NSMutableData()
     var mediaBox = CGRect(x: 0, y: 0, width: 22, height: 16)
     guard let consumer = CGDataConsumer(data: data as CFMutableData),
@@ -35,7 +36,8 @@ func writeMenuPDF(to url: URL) {
         exit(1)
     }
 
-    let face = font("PingFangSC-Semibold", 12) as CTFont
+    // 空心版多一圈边框，字缩小一点，免得贴边。
+    let face = font("PingFangSC-Semibold", outlined ? 11 : 12) as CTFont
     let characters = Array("智".utf16)
     var glyphs = [CGGlyph](repeating: 0, count: characters.count)
     guard CTFontGetGlyphsForCharacters(face, characters, &glyphs, characters.count),
@@ -47,10 +49,23 @@ func writeMenuPDF(to url: URL) {
     var center = CGAffineTransform(translationX: mediaBox.midX - bounds.midX, y: mediaBox.midY - bounds.midY)
     let badge = CGPath(roundedRect: mediaBox.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 4, cornerHeight: 4, transform: nil)
 
+    let centered = glyph.copy(using: &center)!
     ctx.beginPDFPage(nil)
-    ctx.addPath(badge.subtracting(glyph.copy(using: &center)!))
     ctx.setFillColor(CGColor(gray: 0, alpha: 1))
-    ctx.fillPath(using: .evenOdd)
+    if outlined {
+        let line: CGFloat = 1.2
+        let border = CGPath(roundedRect: mediaBox.insetBy(dx: 0.5 + line / 2, dy: 0.5 + line / 2),
+                            cornerWidth: 3.5, cornerHeight: 3.5, transform: nil)
+        ctx.addPath(border)
+        ctx.setStrokeColor(CGColor(gray: 0, alpha: 1))
+        ctx.setLineWidth(line)
+        ctx.strokePath()
+        ctx.addPath(centered)
+        ctx.fillPath()
+    } else {
+        ctx.addPath(badge.subtracting(centered))
+        ctx.fillPath(using: .evenOdd)
+    }
     ctx.endPDFPage()
     ctx.closePDF()
     try! data.write(to: url)
@@ -163,7 +178,9 @@ if CommandLine.arguments.count > 2 && CommandLine.arguments[1] == "--android" {
 }
 
 let pdfURL = root.appendingPathComponent("xiaozhi.pdf")
-writeMenuPDF(to: pdfURL)
+writeMenuPDF(to: pdfURL, outlined: false)
+let englishPDFURL = root.appendingPathComponent("xiaozhi_en.pdf")
+writeMenuPDF(to: englishPDFURL, outlined: true)
 
 let iconset = root.appendingPathComponent("AppIcon.iconset")
 try? FileManager.default.removeItem(at: iconset)
@@ -187,4 +204,5 @@ for (name, px) in sizes {
 }
 
 print("wrote \(pdfURL.path)")
+print("wrote \(englishPDFURL.path)")
 print("wrote \(iconset.path)")

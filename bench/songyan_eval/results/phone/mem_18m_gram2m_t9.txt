@@ -1,0 +1,3 @@
+VmHWM:	   99792 kB
+RssAnon:	    5908 kB
+RssFile:	   93332 kB

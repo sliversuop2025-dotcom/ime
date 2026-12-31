@@ -135,6 +135,7 @@ EngineReply parse_reply(const std::string& json) {
     EngineReply reply;
     reply.handled = json_bool(json, "handled");
     reply.composing = json_bool(json, "composing");
+    reply.associating = json_bool(json, "associating");
     reply.commit = utf8_to_wide(json_string(json, "commit"));
     reply.preedit = utf8_to_wide(json_string(json, "preedit"));
     reply.page = json_int(json, "page");
@@ -221,7 +222,8 @@ std::string PipeClient::request(const std::string& json) {
 EngineReply PipeClient::key(const std::string& key, const std::wstring& context) {
     // DLL 加载在应用进程里，进程号用来让引擎发现切换了应用。
     std::string json = "{\"op\":\"key\",\"app\":" + std::to_string(GetCurrentProcessId()) + ",\"key\":\"" +
-                       json_escape(key) + "\",\"context\":\"" + json_escape(wide_to_utf8(context)) + "\"}";
+                       json_escape(key) + "\",\"context\":\"" + json_escape(wide_to_utf8(context)) +
+                       "\",\"english\":" + (english_ ? "true" : "false") + "}";
     return parse_reply(request(json));
 }
 

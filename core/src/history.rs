@@ -37,6 +37,10 @@ pub struct Input {
     pub count: u32,
     /// 这串键打错后改成该文字的次数。
     pub fixes: u32,
+    /// 特意选它的次数（非首选、分几次拼、删掉后改选）。同一串键只有最近选的那个大于 0。
+    pub picks: u32,
+    /// 最近一次特意选它时紧挨在前面的两个字。
+    pub prev2: String,
     pub last_used: i64,
 }
 
@@ -44,6 +48,7 @@ enum Write {
     Upsert(Entry),
     Pair(String, String, f64, i64),
     Delete(String, String),
+    DeletePair(String, String),
     Input(Input),
     DeleteInput(String, String),
     Clear,
@@ -98,9 +103,22 @@ fn open_db(path: &Path) -> Result<Connection> {
             PRIMARY KEY(prev, next));
          CREATE TABLE IF NOT EXISTS inputs(
             keys TEXT NOT NULL, text TEXT NOT NULL, pinyin TEXT NOT NULL, count INTEGER NOT NULL,
-            fixes INTEGER NOT NULL, last_used INTEGER NOT NULL, PRIMARY KEY(keys, text));",
+            fixes INTEGER NOT NULL, last_used INTEGER NOT NULL, picks INTEGER NOT NULL DEFAULT 0,
+            prev2 TEXT NOT NULL DEFAULT '', PRIMARY KEY(keys, text));",
     )?;
+    add_column(&conn, "picks", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(&conn, "prev2", "TEXT NOT NULL DEFAULT ''")?;
     Ok(conn)
+}
+
+/// 旧库的 `inputs` 表缺列时补上。
+fn add_column(conn: &Connection, name: &str, kind: &str) -> Result<()> {
+    let found: i64 =
+        conn.query_row("SELECT COUNT(*) FROM pragma_table_info('inputs') WHERE name=?1", [name], |r| r.get(0))?;
+    if found == 0 {
+        conn.execute_batch(&format!("ALTER TABLE inputs ADD COLUMN {name} {kind}"))?;
+    }
+    Ok(())
 }
 
 impl History {
@@ -144,7 +162,8 @@ impl History {
         }
         let mut inputs: HashMap<String, Vec<Input>> = HashMap::new();
         {
-            let mut stmt = conn.prepare("SELECT keys, text, pinyin, count, fixes, last_used FROM inputs")?;
+            let mut stmt =
+                conn.prepare("SELECT keys, text, pinyin, count, fixes, last_used, picks, prev2 FROM inputs")?;
             let rows = stmt.query_map([], |r| {
                 Ok(Input {
                     keys: r.get(0)?,
@@ -153,6 +172,8 @@ impl History {
                     count: r.get::<_, i64>(3)? as u32,
                     fixes: r.get::<_, i64>(4)? as u32,
                     last_used: r.get(5)?,
+                    picks: r.get::<_, i64>(6)? as u32,
+                    prev2: r.get(7)?,
                 })
             })?;
             for input in rows.flatten() {
@@ -177,10 +198,14 @@ impl History {
                     Write::Delete(k, t) => {
                         conn.execute("DELETE FROM entries WHERE key=?1 AND text=?2", rusqlite::params![k, t])
                     }
+                    Write::DeletePair(p, n) => {
+                        conn.execute("DELETE FROM pairs WHERE prev=?1 AND next=?2", rusqlite::params![p, n])
+                    }
                     Write::Input(i) => conn.execute(
-                        "INSERT INTO inputs(keys, text, pinyin, count, fixes, last_used) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
-                         ON CONFLICT(keys, text) DO UPDATE SET pinyin=?3, count=?4, fixes=?5, last_used=?6",
-                        rusqlite::params![i.keys, i.text, i.pinyin, i.count, i.fixes, i.last_used],
+                        "INSERT INTO inputs(keys, text, pinyin, count, fixes, last_used, picks, prev2)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                         ON CONFLICT(keys, text) DO UPDATE SET pinyin=?3, count=?4, fixes=?5, last_used=?6, picks=?7, prev2=?8",
+                        rusqlite::params![i.keys, i.text, i.pinyin, i.count, i.fixes, i.last_used, i.picks, i.prev2],
                     ),
                     Write::DeleteInput(k, t) => {
                         conn.execute("DELETE FROM inputs WHERE keys=?1 AND text=?2", rusqlite::params![k, t])
@@ -202,7 +227,64 @@ impl History {
         if keys.is_empty() || text.is_empty() || pinyin.is_empty() {
             return;
         }
-        let now = now_secs();
+        let input = self.input_mut(keys, text);
+        input.pinyin = pinyin.to_string();
+        input.last_used = now_secs();
+        if fixed {
+            input.fixes += 1;
+        } else {
+            input.count += 1;
+        }
+        let saved = input.clone();
+        self.send(Write::Input(saved));
+    }
+
+    /// 记下一次特意选择，同一串键以前特意选的别的文字作废。原文和英文的 `pinyin` 为空。
+    pub fn record_habit(&mut self, keys: &str, text: &str, pinyin: &str, prev2: &str) {
+        if keys.is_empty() || text.is_empty() {
+            return;
+        }
+        let mut dropped = Vec::new();
+        for other in self.inputs.get_mut(keys).into_iter().flatten() {
+            if other.text != text && other.picks > 0 {
+                other.picks = 0;
+                dropped.push(other.clone());
+            }
+        }
+        for other in dropped {
+            self.send(Write::Input(other));
+        }
+        let input = self.input_mut(keys, text);
+        input.pinyin = pinyin.to_string();
+        input.prev2 = prev2.to_string();
+        input.picks += 1;
+        input.last_used = now_secs();
+        let saved = input.clone();
+        self.send(Write::Input(saved));
+    }
+
+    /// 这串键最近一次特意选的文字。
+    pub fn habit(&self, keys: &str) -> Option<&Input> {
+        self.inputs.get(keys)?.iter().filter(|i| i.picks > 0).max_by_key(|i| i.last_used)
+    }
+
+    /// 上屏后被删掉改选：撤销这串键记给它的次数和特意选择。
+    pub fn uncount_input(&mut self, keys: &str, text: &str) {
+        let Some(list) = self.inputs.get_mut(keys) else { return };
+        let Some(at) = list.iter().position(|i| i.text == text) else { return };
+        let input = &mut list[at];
+        input.count = input.count.saturating_sub(1);
+        input.picks = 0;
+        if input.count == 0 && input.fixes == 0 {
+            list.remove(at);
+            self.send(Write::DeleteInput(keys.to_string(), text.to_string()));
+        } else {
+            let saved = input.clone();
+            self.send(Write::Input(saved));
+        }
+    }
+
+    fn input_mut(&mut self, keys: &str, text: &str) -> &mut Input {
         let list = self.inputs.entry(keys.to_string()).or_default();
         let at = list.iter().position(|i| i.text == text).unwrap_or_else(|| {
             list.push(Input {
@@ -211,20 +293,13 @@ impl History {
                 pinyin: String::new(),
                 count: 0,
                 fixes: 0,
-                last_used: now,
+                picks: 0,
+                prev2: String::new(),
+                last_used: now_secs(),
             });
             list.len() - 1
         });
-        let input = &mut list[at];
-        input.pinyin = pinyin.to_string();
-        input.last_used = now;
-        if fixed {
-            input.fixes += 1;
-        } else {
-            input.count += 1;
-        }
-        let saved = input.clone();
-        self.send(Write::Input(saved));
+        &mut list[at]
     }
 
     /// 这串键以前打错后改成过什么，次数多、用得近的在前。
@@ -312,6 +387,42 @@ impl History {
             self.send(Write::Pair(p.to_string(), text.to_string(), weight, now));
         }
         self.evict_if_needed();
+    }
+
+    /// `record` 的反向：撤销一次上屏加上的次数、权重和前后词搭配。
+    pub fn unrecord(&mut self, units: &[Unit], text: &str, prev_word: Option<&str>) {
+        if text.is_empty() || units.is_empty() || text.chars().count() != units.len() {
+            return;
+        }
+        let now = now_secs();
+        let key = unit_key(units);
+        if let Some(list) = self.entries.get_mut(&key)
+            && let Some(at) = list.iter().position(|e| e.text == text)
+        {
+            if list[at].count <= 1 {
+                list.remove(at);
+                self.send(Write::Delete(key, text.to_string()));
+            } else {
+                let entry = &mut list[at];
+                entry.count -= 1;
+                entry.weight = (decayed(entry.weight, entry.last_used, now) - 1.0).max(0.0);
+                entry.last_used = now;
+                let saved = entry.clone();
+                self.send(Write::Upsert(saved));
+            }
+        }
+        if let Some(p) = prev_word {
+            let pair = (p.to_string(), text.to_string());
+            let Some(w) = self.pairs.get_mut(&pair) else { return };
+            *w -= 1.0;
+            let weight = *w;
+            if weight <= 0.0 {
+                self.pairs.remove(&pair);
+                self.send(Write::DeletePair(pair.0, pair.1));
+            } else {
+                self.send(Write::Pair(pair.0, pair.1, weight, now));
+            }
+        }
     }
 
     /// 查询与这些单位匹配的记录：完整音节精确匹配，部分拼音按前缀匹配。按衰减后的权重从高到低。

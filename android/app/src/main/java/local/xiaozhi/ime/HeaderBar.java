@@ -129,6 +129,11 @@ final class HeaderBar {
                         () -> root.actions().pickCandidate(index)));
             }
         }
+        if (root.associating()) {
+            // 联想占着工具栏的位置，给一个关掉的按钮。
+            setAction("ion_ios_close_empty", "关闭联想", root.actions()::clearComposing);
+            return;
+        }
         setAction("ion_ios_arrow_down", "展开候选",
                 () -> root.openOverlay(KeyboardRoot.OVERLAY_EXPANDED));
     }

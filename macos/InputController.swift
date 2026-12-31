@@ -5,6 +5,9 @@ import InputMethodKit
 final class PinyinIMEInputController: IMKInputController {
     /// 所有应用共用一个中英状态。
     private static var chinese = true
+    /// Info.plist 里的两个输入模式，菜单栏图标跟着当前模式走。
+    private static let chineseMode = "local.xiaozhi.inputmethod.xiaozhi.pinyin"
+    private static let englishMode = "local.xiaozhi.inputmethod.xiaozhi.english"
     /// 单独按住 Shift 超过这个时间就不算切换。
     private static let shiftTapLimit: TimeInterval = 0.5
     private var shiftPressedAt: TimeInterval?
@@ -33,15 +36,8 @@ final class PinyinIMEInputController: IMKInputController {
         shiftPressedAt = nil
         EngineHost.shared.modeHint.hide()
 
-        if !Self.chinese {
-            return false
-        }
-
-        // 带 Cmd、Ctrl、Option 的是应用快捷键；大写字母直接交给应用。
+        // 带 Cmd、Ctrl、Option 的是应用快捷键。
         if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
-            return false
-        }
-        if let first = event.characters?.first, first.isUppercase {
             return false
         }
 
@@ -49,10 +45,21 @@ final class PinyinIMEInputController: IMKInputController {
         if let reply = dispatch(event, context: context) {
             if reply.handled {
                 apply(reply, client: client)
+            } else if !reply.composing {
+                EngineHost.shared.panel.hide()
             }
             return reply.handled
         }
         return false
+    }
+
+    /// 从菜单栏或系统快捷键切换模式时，系统从这里通知过来。
+    override func setValue(_ value: Any!, forTag tag: Int, client sender: Any!) {
+        if let mode = value as? String, mode == Self.chineseMode || mode == Self.englishMode,
+           let client = sender as? IMKTextInput {
+            setChinese(mode == Self.chineseMode, client: client)
+        }
+        super.setValue(value, forTag: tag, client: sender)
     }
 
     override func composedString(_ sender: Any!) -> Any! {
@@ -62,7 +69,7 @@ final class PinyinIMEInputController: IMKInputController {
 
     override func commitComposition(_ sender: Any!) {
         guard let client = sender as? IMKTextInput else { return }
-        if let reply = EngineHost.shared.key("enter", context: nil), let text = reply.commit, !text.isEmpty {
+        if let reply = EngineHost.shared.key("auto:enter", context: nil), let text = reply.commit, !text.isEmpty {
             client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
         }
         EngineHost.shared.reset()
@@ -71,15 +78,22 @@ final class PinyinIMEInputController: IMKInputController {
 
     override func menu() -> NSMenu! {
         let menu = NSMenu()
-        let clear = NSMenuItem(title: "清空个人记录", action: #selector(clearHistory), keyEquivalent: "")
-        clear.target = self
-        menu.addItem(clear)
+        menu.addItem(statsItem())
         return menu
     }
 
-    @objc private func clearHistory() {
-        EngineHost.shared.clearHistory()
+    private func statsItem() -> NSMenuItem {
+        let stats = TypingStatsReader.shared.snapshot()
+        let title = stats.totalChars > 0
+            ? "今日 \(stats.todayChars) 字 · 总计 \(stats.totalChars) 字 · 最快 \(stats.fastest) 字/分"
+            : "暂无记录"
+        // 禁用的菜单项会变灰，所以保持启用，挂一个什么都不做的动作。
+        let item = NSMenuItem(title: title, action: #selector(ignoreClick), keyEquivalent: "")
+        item.target = self
+        return item
     }
+
+    @objc private func ignoreClick() {}
 
     /// 单独按一下左或右 Shift 切换中英文。和别的键、鼠标组合，或按住太久都不算。
     private func handleShift(_ event: NSEvent, client: IMKTextInput) {
@@ -99,13 +113,19 @@ final class PinyinIMEInputController: IMKInputController {
     }
 
     private func toggleLanguage(_ client: IMKTextInput) {
-        // 打到一半的拼音原样上屏，当英文用。
-        if let reply = EngineHost.shared.key("enter", context: nil), reply.handled {
+        setChinese(!Self.chinese, client: client)
+        client.selectMode(Self.chinese ? Self.chineseMode : Self.englishMode)
+        EngineHost.shared.modeHint.show(Self.chinese ? "中" : "英", near: client)
+    }
+
+    private func setChinese(_ on: Bool, client: IMKTextInput) {
+        guard Self.chinese != on else { return }
+        // 打到一半的拼音或单词原样上屏。
+        if let reply = EngineHost.shared.key("auto:enter", context: nil), reply.handled {
             apply(reply, client: client)
         }
-        Self.chinese.toggle()
-        EngineHost.shared.modeStatus.show(chinese: Self.chinese)
-        EngineHost.shared.modeHint.show(Self.chinese ? "中" : "英", near: client)
+        Self.chinese = on
+        EngineHost.shared.setEnglish(!on)
     }
 
     private func dispatch(_ event: NSEvent, context: String?) -> EngineReply? {
@@ -127,11 +147,10 @@ final class PinyinIMEInputController: IMKInputController {
         default:
             break
         }
-        guard let chars = event.charactersIgnoringModifiers, let ch = chars.first else { return nil }
-        if ch.isLetter || ch == "'" || ch.isNumber || ".,?!;:()\\<>".contains(ch) {
-            return EngineHost.shared.key(String(ch).lowercased(), context: context)
-        }
-        return nil
+        // 可见字符都交给引擎，保留 Shift 和大写锁定打出的大小写。漏给应用的话会和没上屏的拼音混在一起。
+        guard let typed = event.characters?.first, typed.isASCII,
+              typed.isLetter || typed.isNumber || typed.isPunctuation || typed.isSymbol else { return nil }
+        return EngineHost.shared.key(String(typed), context: context)
     }
 
     private func apply(_ reply: EngineReply, client: IMKTextInput) {
@@ -151,15 +170,19 @@ final class PinyinIMEInputController: IMKInputController {
                 selectionRange: NSRange(location: marked.length, length: 0),
                 replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
             )
-            EngineHost.shared.panel.onKey = { [weak self] key in
-                guard let self, let reply = EngineHost.shared.key(key, context: nil), reply.handled else { return }
-                self.apply(reply, client: client)
-            }
-            EngineHost.shared.panel.show(reply, near: client)
+            showPanel(reply, client: client)
         } else {
             client.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
             EngineHost.shared.panel.hide()
         }
+    }
+
+    private func showPanel(_ reply: EngineReply, client: IMKTextInput) {
+        EngineHost.shared.panel.onKey = { [weak self] key in
+            guard let self, let reply = EngineHost.shared.key(key, context: nil), reply.handled else { return }
+            self.apply(reply, client: client)
+        }
+        EngineHost.shared.panel.show(reply, near: client)
     }
 
     private func contextBeforeCursor(_ client: IMKTextInput) -> String? {

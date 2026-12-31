@@ -10,6 +10,7 @@ use anyhow::{Result, anyhow};
 use ort::session::Session;
 use ort::value::Tensor;
 
+use crate::prof;
 use crate::segment::Unit;
 use crate::vocab::{BOS, EOS, MASK, Vocab};
 
@@ -26,7 +27,23 @@ pub struct Model {
     session: Session,
     pub vocab: Arc<Vocab>,
     pub(crate) lm: LmCache,
+    /// 最近几次编码器的结果，最新的在后。逐键输入时上文常常没变，同一段读音也会用到两次。
+    encoded: Vec<(EncodeKey, Arc<Memory>)>,
+    /// 一段读音开头能写的 token。和上文无关，逐键输入时前面的音节反复用到。
+    writable: HashMap<Vec<Unit>, Arc<Vec<usize>>>,
 }
+
+/// 编码器输出只由这些决定：上文，以及整句解码时的读音（语言模型模式没有读音）。
+#[derive(PartialEq)]
+struct EncodeKey {
+    context: String,
+    units: Option<Vec<Unit>>,
+}
+
+/// 保留几次编码结果。
+const ENCODED: usize = 4;
+/// 可写 token 表最多留几份，满了整个清掉。
+const WRITABLE: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct Sentence {
@@ -72,7 +89,7 @@ impl LmState {
 #[derive(Default)]
 pub(crate) struct LmCache {
     pub(crate) context: String,
-    pub(crate) memory: Option<Memory>,
+    pub(crate) memory: Option<Arc<Memory>>,
     pub(crate) states: HashMap<Vec<i64>, LmState>,
 }
 
@@ -111,9 +128,35 @@ fn cancelled(cancel: Cancel) -> bool {
     matches!(cancel, Some((flag, generation)) if flag.load(Ordering::Relaxed) != generation)
 }
 
+/// 能从 `units` 开头写起的 token，按编号从小到大。`force` 里某个位置有字时，这一位只能写这个字。
+fn tokens_for(vocab: &Vocab, units: &[Unit], force: Option<&[Option<char>]>) -> Vec<usize> {
+    let fits = |i: usize, c: u32| {
+        if let Some(forced) = force.and_then(|f| f.get(i).copied().flatten())
+            && vocab.char_index_of(forced) != Some(&c)
+        {
+            return false;
+        }
+        vocab.char_allows_idx(c, units[i].kind, &units[i].text)
+    };
+    let first: Vec<bool> = (0..vocab.char_count() as u32).map(|c| !units.is_empty() && fits(0, c)).collect();
+    vocab
+        .token_chars
+        .iter()
+        .enumerate()
+        .filter(|(id, chars)| {
+            *id as i64 != EOS
+                && chars.len() <= units.len()
+                && chars.first().is_some_and(|&c| first[c as usize])
+                && chars.iter().enumerate().skip(1).all(|(i, &c)| fits(i, c))
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
 fn log_softmax(logits: &[f32]) -> Vec<f32> {
     let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let sum: f32 = logits.iter().map(|&x| (x - max).exp()).sum();
+    // 比最大值低 30 以上的项加进去也改变不了单精度的和，不必算指数。
+    let sum: f32 = logits.iter().map(|&x| x - max).filter(|&d| d > -30.0).map(f32::exp).sum();
     let log_sum = max + sum.ln();
     logits.iter().map(|&x| x - log_sum).collect()
 }
@@ -144,7 +187,7 @@ impl Model {
             .map_err(ort_err)?
             .commit_from_file(dir.join("laya.feather.onnx"))
             .map_err(ort_err)?;
-        Ok(Self { session, vocab, lm: LmCache::default() })
+        Ok(Self { session, vocab, lm: LmCache::default(), encoded: Vec::new(), writable: HashMap::new() })
     }
 
     /// 整句候选，最好的在前。`rerank` 为真时再按语言模型得分重排。
@@ -200,33 +243,52 @@ impl Model {
             return Ok(Vec::new());
         }
         let mem = self.encode(context, units)?;
-        let n = units.len();
         let start = Beam { score: 0.0, tokens: vec![], chars: 0, row: 0 };
         let (logits, _) = self.step_comp(&mem, &[start], 0, None, units)?;
         let lp = log_softmax(&logits[0]);
-        let mut order: Vec<usize> = (0..self.vocab.vocab_size).collect();
+        let mut order: Vec<usize> = self.writable(units, 0).iter().copied().filter(|&id| logits[0][id] > -5e3).collect();
         order.sort_by(|&a, &b| lp[b].partial_cmp(&lp[a]).unwrap_or(std::cmp::Ordering::Equal));
-        let mut out = Vec::new();
-        for id in order {
-            let chars = &self.vocab.token_chars[id];
-            if chars.is_empty() || chars.len() > n || logits[0][id] <= -5e3 {
-                continue;
-            }
-            let fits = chars
-                .iter()
-                .enumerate()
-                .all(|(i, &c)| self.vocab.char_allows_idx(c, units[i].kind, &units[i].text));
-            if fits {
-                out.push(Sentence { text: self.vocab.token_text[id].clone(), score: lp[id] });
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
+        let out = order
+            .into_iter()
+            .take(limit)
+            .map(|id| Sentence { text: self.vocab.token_text[id].clone(), score: lp[id] })
+            .collect();
         Ok(out)
     }
 
-    fn encode(&mut self, context: &str, units: &[Unit]) -> Result<Memory> {
+    /// 从第 `at` 个音节起能写的 token。
+    fn writable(&mut self, units: &[Unit], at: usize) -> Arc<Vec<usize>> {
+        let longest = self.vocab.token_chars.iter().map(Vec::len).max().unwrap_or(0);
+        let window = &units[at..units.len().min(at + longest)];
+        if let Some(found) = self.writable.get(window) {
+            return found.clone();
+        }
+        if self.writable.len() >= WRITABLE {
+            self.writable.clear();
+        }
+        let found = Arc::new(tokens_for(&self.vocab, window, None));
+        self.writable.insert(window.to_vec(), found.clone());
+        found
+    }
+
+    fn cached(&self, key: &EncodeKey) -> Option<Arc<Memory>> {
+        self.encoded.iter().find(|(k, _)| k == key).map(|(_, memory)| memory.clone())
+    }
+
+    fn remember(&mut self, key: EncodeKey, memory: Memory) -> Arc<Memory> {
+        if self.encoded.len() >= ENCODED {
+            self.encoded.remove(0);
+        }
+        let memory = Arc::new(memory);
+        self.encoded.push((key, memory.clone()));
+        memory
+    }
+
+    fn encode(&mut self, context: &str, units: &[Unit]) -> Result<Arc<Memory>> {
+        let key = EncodeKey { context: context.to_string(), units: Some(units.to_vec()) };
+        if let Some(memory) = self.cached(&key) {
+            return Ok(memory);
+        }
         let v = &self.vocab;
         let mut ctx = v.encode(&(v.context_prefix.clone() + context));
         let head = v.encode(&v.context_prefix);
@@ -249,6 +311,7 @@ impl Model {
         ids.push(EOS);
         uids.push(0);
         let len = ids.len();
+        let _span = prof::span(prof::ENCODE);
         let outputs = self
             .session
             .run(ort::inputs![
@@ -262,7 +325,7 @@ impl Model {
         let (_, vd) = outputs["cross_v_out"].try_extract_tensor::<f32>().map_err(ort_err)?;
         let (_, md) = outputs["cross_mask_out"].try_extract_tensor::<bool>().map_err(ort_err)?;
         let (_, sd) = outputs["slot_states"].try_extract_tensor::<f32>().map_err(ort_err)?;
-        Ok(Memory {
+        let memory = Memory {
             cross_k: kd.to_vec(),
             cross_v: vd.to_vec(),
             cross_mask: md.to_vec(),
@@ -270,7 +333,9 @@ impl Model {
             slots: sd.to_vec(),
             slot_pos,
             last,
-        })
+        };
+        drop(outputs);
+        Ok(self.remember(key, memory))
     }
 
     /// 组合模式下解码一步：返回每个 beam 的 logits 和新的缓存。
@@ -344,6 +409,7 @@ impl Model {
         }
         let prev: Vec<i64> = beams.iter().map(|b| b.tokens.last().copied().unwrap_or(0)).collect();
         let slot = slot_x.unwrap_or_else(|| vec![0f32; n * SLOT_DIM]);
+        let _span = prof::span(prof::DECODE);
         let outputs = self
             .session
             .run(ort::inputs![
@@ -430,7 +496,9 @@ impl Model {
         force: Option<&[Option<char>]>,
     ) -> Result<Vec<Sentence>> {
         let n = units.len();
-        let vocab = self.vocab.vocab_size;
+        // 每个位置能写哪些 token 和束无关，用到时取一次。
+        let mut allowed: Vec<Option<Arc<Vec<usize>>>> = vec![None; n + 1];
+        let mut scored: Vec<(f32, usize)> = Vec::new();
         let mut beams = vec![Beam { score: 0.0, tokens: vec![], chars: 0, row: 0 }];
         let mut past: Option<Past> = None;
         let mut done: HashMap<String, f32> = HashMap::new();
@@ -444,33 +512,24 @@ impl Model {
             for (j, b) in beams.iter().enumerate() {
                 let lp = log_softmax(&logits[j]);
                 let left = n - b.chars;
-                let mut scored: Vec<(f32, usize)> = Vec::new();
-                for id in 0..vocab {
-                    if id as i64 == EOS {
-                        if left == 0 {
-                            scored.push((lp[id], id));
-                        }
-                        continue;
+                let ids = match &allowed[b.chars] {
+                    Some(ids) => ids.clone(),
+                    None => {
+                        let ids = if left == 0 {
+                            Arc::new(vec![EOS as usize])
+                        } else if let Some(force) = force {
+                            let force = force.get(b.chars..).unwrap_or_default();
+                            Arc::new(tokens_for(&self.vocab, &units[b.chars..], Some(force)))
+                        } else {
+                            self.writable(units, b.chars)
+                        };
+                        allowed[b.chars] = Some(ids.clone());
+                        ids
                     }
-                    let chars = &self.vocab.token_chars[id];
-                    if chars.is_empty() || chars.len() > left || logits[j][id] <= -5e3 {
-                        continue;
-                    }
-                    let fits = chars.iter().enumerate().all(|(i, &c)| {
-                        let at = b.chars + i;
-                        let u = &units[at];
-                        if let Some(forced) = force.and_then(|f| f.get(at).copied().flatten()) {
-                            let Some(&idx) = self.vocab.char_index_of(forced) else { return false };
-                            if idx != c {
-                                return false;
-                            }
-                        }
-                        self.vocab.char_allows_idx(c, u.kind, &u.text)
-                    });
-                    if fits {
-                        scored.push((lp[id], id));
-                    }
-                }
+                };
+                scored.clear();
+                // 结束符只在写完全部音节时出现，它不看图里的屏蔽。
+                scored.extend(ids.iter().filter(|&&id| left == 0 || logits[j][id] > -5e3).map(|&id| (lp[id], id)));
                 scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
                 for &(v, id) in scored.iter().take(beam) {
                     if v < -1e8 {
@@ -506,8 +565,99 @@ impl Model {
         Ok(out)
     }
 
+    /// 按上文联想接下来的词，概率高的在前。`english` 决定写英文还是中文。
+    /// `prefix` 非空时只给以它开头的英文词（不分大小写），用来补全打了一半的单词。
+    /// 每个词最多 `max_tokens` 个 token。
+    pub fn next_words(&mut self, context: &str, english: bool, prefix: &str, k: usize, max_tokens: usize) -> Result<Vec<Sentence>> {
+        let vocab = self.vocab.clone();
+        let Some(rows) = vocab.next.as_ref() else { return Ok(Vec::new()) };
+        if k == 0 {
+            return Ok(Vec::new());
+        }
+        let context = if english { context.trim_end() } else { context };
+        let prefix = prefix.to_lowercase();
+        let mem = self.encode_lm(context)?;
+        let texts = if english { &rows.text_en } else { &rows.text_zh };
+        let first: &[usize] = if english { &rows.en_start } else { &rows.zh };
+        let later: Vec<usize> = if english {
+            rows.en_cont.iter().copied().chain([rows.end]).collect()
+        } else {
+            rows.zh.clone()
+        };
+        let max_tokens = max_tokens.min(rows.max_word_tokens);
+        let mut beams = vec![Beam { score: 0.0, tokens: vec![], chars: 0, row: 0 }];
+        let mut past: Option<Past> = None;
+        let mut done: HashMap<String, f32> = HashMap::new();
+        for pos in 0..=max_tokens {
+            if beams.is_empty() {
+                break;
+            }
+            let (logits, new_past) = self.step_raw(&mem, &beams, pos, past.as_ref(), false, None)?;
+            past = Some(new_past);
+            let allowed = if pos == 0 { first } else { &later };
+            let mut next: Vec<Beam> = Vec::new();
+            for (j, b) in beams.iter().enumerate() {
+                let row = &logits[j];
+                // 只在允许写的 token 里归一化。
+                let picked: Vec<f32> = allowed.iter().map(|&id| row[id]).collect();
+                let lp = log_softmax(&picked);
+                let written: String = b.tokens.iter().map(|&t| texts[t as usize].as_str()).collect();
+                let mut scored: Vec<(f32, usize)> = Vec::new();
+                for (&id, &score) in allowed.iter().zip(&lp) {
+                    if id == rows.end {
+                        // 一个词至少一个 token；补全时还要写够打过的部分。
+                        if pos > 0 && written.trim().to_lowercase().starts_with(&prefix) {
+                            scored.push((score, id));
+                        }
+                        continue;
+                    }
+                    if pos == max_tokens {
+                        continue;
+                    }
+                    if !prefix.is_empty() {
+                        let word = format!("{written}{}", texts[id]).trim_start().to_lowercase();
+                        if !word.starts_with(&prefix) && !prefix.starts_with(&word) {
+                            continue;
+                        }
+                    }
+                    scored.push((score, id));
+                }
+                scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+                for &(v, id) in scored.iter().take(k) {
+                    if id == rows.end {
+                        let word = written.trim().to_string();
+                        if !word.is_empty() {
+                            let entry = done.entry(word).or_insert(-1e9);
+                            *entry = log_add(*entry, b.score + v);
+                        }
+                    } else {
+                        let mut tokens = b.tokens.clone();
+                        tokens.push(id as i64);
+                        next.push(Beam { score: b.score + v, tokens, chars: 0, row: j });
+                    }
+                }
+            }
+            next.sort_by(|a, b| b.score.total_cmp(&a.score));
+            next.truncate(k);
+            beams = next;
+            let mut best: Vec<f32> = done.values().copied().collect();
+            best.sort_by(|a, b| b.total_cmp(a));
+            if best.len() >= k && beams.first().is_none_or(|b| b.score < best[k - 1]) {
+                break;
+            }
+        }
+        let mut out: Vec<Sentence> = done.into_iter().map(|(text, score)| Sentence { text, score }).collect();
+        out.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.text.cmp(&b.text)));
+        out.truncate(k);
+        Ok(out)
+    }
+
     /// 语言模型模式下的编码器输出，只依赖上文。
-    pub(crate) fn encode_lm(&mut self, context: &str) -> Result<Memory> {
+    pub(crate) fn encode_lm(&mut self, context: &str) -> Result<Arc<Memory>> {
+        let key = EncodeKey { context: context.to_string(), units: None };
+        if let Some(memory) = self.cached(&key) {
+            return Ok(memory);
+        }
         let v = &self.vocab;
         let mut ids = vec![BOS];
         let ctx = v.encode(context);
@@ -517,6 +667,7 @@ impl Model {
         let tail = [if len >= 3 { ids[len - 3] } else { -1 }, ids[len - 2]];
         let empty_enc = tensor_f32(vec![8, 1, 4, 0, 64], vec![])?;
         let empty_choice = tensor_f32(vec![1, 1, 4, 0, 64], vec![])?;
+        let _span = prof::span(prof::ENCODE);
         let outputs = self
             .session
             .run(ort::inputs![
@@ -544,7 +695,8 @@ impl Model {
             slot_pos: Vec::new(),
             last: 0,
         };
-        Ok(mem)
+        drop(outputs);
+        Ok(self.remember(key, mem))
     }
 
     /// 解码器当语言模型：给定上文，算每个句子的对数概率。

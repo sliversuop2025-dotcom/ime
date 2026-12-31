@@ -179,7 +179,7 @@ public final class SettingsActivity extends SettingsScreen {
         LinearLayout card = card();
         row(card, badge("gmd_keyboard", R.color.tint_blue), "键盘", "布局、高度、按键效果、外观", chevron(),
                 () -> startActivity(new Intent(this, KeyboardSettingsActivity.class)));
-        row(card, badge("gmd_history", R.color.tint_orange), "输入与记录", "常用词记忆、清空记录", chevron(),
+        row(card, badge("gmd_history", R.color.tint_orange), "输入与记录", "常用词记忆、输入日志、清空记录", chevron(),
                 () -> startActivity(new Intent(this, RecordsActivity.class)));
         row(card, badge("gmd_info", R.color.tint_gray), "关于", "版本、模型、隐私", chevron(),
                 () -> startActivity(new Intent(this, AboutActivity.class)));
