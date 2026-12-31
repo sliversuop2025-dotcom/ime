@@ -19,7 +19,8 @@ def load(spec):
     name, paths = spec.split("=", 1)
     rows = {}
     for path in paths.split(","):
-        with open(path, encoding="utf-8") as f:
+        # 候选偶尔带半个汉字（引擎按字节截断的上文），读不出的字节换掉，不影响比对。
+        with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 cols = line.rstrip("\n").split("\t")
                 if len(cols) < 3:
