@@ -20,10 +20,6 @@ final class EngineHost {
     let modeHint = ModeHint()
     private var clientBundle: String?
 
-    /// 和 core/include/pime.h 里的位一一对应。
-    static let sounds = ["z = zh", "c = ch", "s = sh", "n = l", "f = h", "r = l",
-                         "an = ang", "en = eng", "in = ing", "ian = iang", "uan = uang"]
-
     /// 打开的模糊音，按位组合，存在偏好设置里。
     var fuzzy: Int {
         get { UserDefaults.standard.integer(forKey: "fuzzy") }

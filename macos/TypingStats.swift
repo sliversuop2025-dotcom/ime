@@ -6,6 +6,14 @@ struct TypingStats {
     var totalChars = 0
     /// 任意一分钟内上屏最多的字数，不算英文模式。
     var fastest = 0
+
+    /// 一万字起改成 xx万，整万不带小数。
+    static func formatChars(_ n: Int) -> String {
+        guard n >= 10_000 else { return "\(n)" }
+        let tenths = (n + 500) / 1_000
+        if tenths % 10 == 0 { return "\(tenths / 10)万" }
+        return "\(tenths / 10).\(tenths % 10)万"
+    }
 }
 
 /// 读 `events.jsonl` 和轮换后的 `events.1.jsonl`。启动时后台扫一遍，之后只读新增部分。

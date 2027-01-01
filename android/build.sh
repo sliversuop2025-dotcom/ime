@@ -2,6 +2,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
+if command -v rustup >/dev/null; then
+  export PATH="$(dirname "$(rustup which cargo)"):$PATH"
+fi
 
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 # 本机 NDK 28.2 目录不完整，优先用已装好的 27.2。
@@ -31,7 +34,12 @@ if [[ ! -x "$CLANG" ]]; then
   exit 1
 fi
 
-rustup target add "$TARGET"
+if command -v rustup >/dev/null; then
+  rustup target add "$TARGET"
+elif [[ ! -d "$(rustc --print target-libdir --target "$TARGET")" ]]; then
+  echo "缺少 Android Rust 目标 $TARGET，且本机没有 rustup。" >&2
+  exit 1
+fi
 
 export ANDROID_NDK_HOME="$NDK"
 export CC_aarch64_linux_android="$CLANG"

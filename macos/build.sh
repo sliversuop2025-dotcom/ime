@@ -34,6 +34,7 @@ swiftc -O \
   "$ROOT/macos/InputController.swift" \
   "$ROOT/macos/CandidatePanel.swift" \
   "$ROOT/macos/TypingStats.swift" \
+  "$ROOT/macos/SettingsWindow.swift" \
   -o "$APP/Contents/MacOS/Xiaozhi"
 
 # 签名证书优先级：Developer ID Application > Apple Development > 本地临时签名。

@@ -4,15 +4,26 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IOS="$ROOT/ios"
 export PATH="/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
+if command -v rustup >/dev/null; then
+  export PATH="$(dirname "$(rustup which cargo)"):$PATH"
+fi
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 TARGET=aarch64-apple-ios-sim
 
 if ! command -v xcodegen >/dev/null; then
-  echo "需要 xcodegen：brew install xcodegen" >&2
-  exit 1
+  if [[ ! -d "$IOS/Xiaozhi.xcodeproj" ]]; then
+    echo "需要 xcodegen：brew install xcodegen" >&2
+    exit 1
+  fi
+  echo "未找到 xcodegen，使用已有的 Xiaozhi.xcodeproj"
 fi
 
-rustup target add "$TARGET"
+if command -v rustup >/dev/null; then
+  rustup target add "$TARGET"
+elif [[ ! -d "$(rustc --print target-libdir --target "$TARGET")" ]]; then
+  echo "缺少 iOS Rust 目标 $TARGET，且本机没有 rustup。" >&2
+  exit 1
+fi
 (cd "$ROOT/core" && IPHONEOS_DEPLOYMENT_TARGET=16.0 cargo build --release --lib --target "$TARGET")
 mkdir -p "$IOS/build/lib"
 cp "$ROOT/core/target/$TARGET/release/libpime_core.a" "$IOS/build/lib/"
@@ -27,7 +38,9 @@ else
   cp "$ROOT/models/feather/onnx/"*.onnx "$ROOT/models/feather/onnx/"*.json "$IOS/build/models/"
 fi
 
-(cd "$IOS" && xcodegen generate --quiet)
+if command -v xcodegen >/dev/null; then
+  (cd "$IOS" && xcodegen generate --quiet)
+fi
 # xcodegen 2.49 不会把场景配置写进 App 的 Info.plist，缺了它 iOS 27 会直接退出。
 if ! plutil -extract UIApplicationSceneManifest raw "$IOS/App/Info.plist" >/dev/null 2>&1; then
   plutil -insert UIApplicationSceneManifest -json '{"UIApplicationSupportsMultipleScenes":false,"UISceneConfigurations":{"UIWindowSceneSessionRoleApplication":[{"UISceneConfigurationName":"Default","UISceneDelegateClassName":"$(PRODUCT_MODULE_NAME).SceneDelegate"}]}}' "$IOS/App/Info.plist"
