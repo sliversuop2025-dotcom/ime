@@ -60,6 +60,7 @@ final class QwertyPage: Page {
         addLetters(third, QwertyPage.rows[2])
         let delete = keys.key(h, v) { [unowned root] in root.actions?.type("backspace") }
         delete.repeats = true
+        delete.immediate = true
         keys.face(delete, 7.5, v, h, v, accent: false)
         keys.icon(delete, "delete.left.fill", size: 19)
         delete.accessibilityLabel = "删除"
@@ -86,9 +87,11 @@ final class QwertyPage: Page {
             : keys.pair("。", "，", h, v, commaTap)
         comma.onLongPress = { [unowned root] in root.actions?.type(".") }
         bottom.add(comma, weight: 41)
-        bottom.add(keys.text(english ? "space" : "空格", size: 14, h, v) { [unowned root] in
+        let space = keys.text(english ? "space" : "空格", size: 14, h, v) { [unowned root] in
             root.actions?.type("space")
-        }, weight: globe == nil ? 137 : 97)
+        }
+        space.immediate = true
+        bottom.add(space, weight: globe == nil ? 137 : 97)
         bottom.add(keys.pair(english ? "英" : "拼", english ? "拼" : "英", h, v) { [unowned root] in
             root.actions?.selectLayout(english ? root.chineseLayout : Prefs.layoutEnglish)
         }, weight: 40)
@@ -107,6 +110,7 @@ final class QwertyPage: Page {
             let key = keys.key(QwertyPage.insetH, QwertyPage.insetV) { [weak self] in
                 self?.tapLetter(letter)
             }
+            key.immediate = true
             letters.append(keys.label(key, letter, size: 21))
             letterKeys.append(key)
             row.add(key, weight: 35)

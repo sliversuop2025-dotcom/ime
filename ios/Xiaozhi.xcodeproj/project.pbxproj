@@ -28,11 +28,13 @@
 		B1EDAD08667AC00E35A3C339 /* KeyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6CAF0F64AB5CA67D7E626F1 /* KeyView.swift */; };
 		B65BD9F72084C7FCDF032996 /* Keys.swift in Sources */ = {isa = PBXBuildFile; fileRef = E514017C2EA01BA30C571EF6 /* Keys.swift */; };
 		BAAD3564C7DDCDB7EDEB0684 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A517A08C047B39E2FAA6E5B7 /* AppDelegate.swift */; };
+		C0F783EA63744BCB5E84FACA /* TypingStats.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA74710F90C32A3964459508 /* TypingStats.swift */; };
 		C0FF88FFDECA76A9550163FB /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8C024C64901A748BA96968E /* Theme.swift */; };
 		CFCE9721BD9CFAEA3D9D7944 /* NinePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFCFD8B463A826FCA0AADC43 /* NinePage.swift */; };
 		D241B40E2FF7FDEB33FDBA0E /* ExpandedPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D59E9274DC189CD47AF4DEE3 /* ExpandedPage.swift */; };
 		D27EFE55F9D3E6C5AFBF8151 /* SideList.swift in Sources */ = {isa = PBXBuildFile; fileRef = B929FC191893F5D08A8A91EF /* SideList.swift */; };
 		D3F0A03D514607D7E5E4A8C5 /* Prefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0955D577A34671CC99DB90A /* Prefs.swift */; };
+		E4D3496E6E6CD2270BB6CC78 /* StatsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57FAE369D5B6D567C4BE40E7 /* StatsPage.swift */; };
 		EBE56A9BA35A879602322204 /* SettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6F82C1F4E96091ECA7C4CBE /* SettingsScreen.swift */; };
 		F63A702AD0603A6EE320D429 /* NumberPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = E264D3DBBE1F0B16EF2AEE79 /* NumberPage.swift */; };
 		F765C9E89E9DF2A82C545C6B /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71B51F91A06FB37068E4412F /* KeyboardViewController.swift */; };
@@ -72,6 +74,7 @@
 		3C177778525550A84F7AF8F9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		4182EE7A2EE2D003D4D580E6 /* KeyboardRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardRootView.swift; sourceTree = "<group>"; };
 		4AE91FDC3F4E067618B26E9C /* Punct.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Punct.swift; sourceTree = "<group>"; };
+		57FAE369D5B6D567C4BE40E7 /* StatsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsPage.swift; sourceTree = "<group>"; };
 		629A8D66530E05881EC96F27 /* Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views.swift; sourceTree = "<group>"; };
 		64151BAA31FE8F394E2A3408 /* KeyboardSettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSettingsViewController.swift; sourceTree = "<group>"; };
 		6DFA1FE34067DA0C44064E46 /* RecordsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordsViewController.swift; sourceTree = "<group>"; };
@@ -83,6 +86,7 @@
 		A517A08C047B39E2FAA6E5B7 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		A56AB64DC699C314228AD863 /* Xiaozhi.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Xiaozhi.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B929FC191893F5D08A8A91EF /* SideList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SideList.swift; sourceTree = "<group>"; };
+		BA74710F90C32A3964459508 /* TypingStats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypingStats.swift; sourceTree = "<group>"; };
 		CA4454F87B22489A4FAA7A16 /* QwertyPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QwertyPage.swift; sourceTree = "<group>"; };
 		CEBE4DF4E7D4C7337DEB55D6 /* EnterKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnterKey.swift; sourceTree = "<group>"; };
 		CFCFD8B463A826FCA0AADC43 /* NinePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NinePage.swift; sourceTree = "<group>"; };
@@ -168,8 +172,10 @@
 				0696CAD5342A75207CDCF4C2 /* NumpadPage.swift */,
 				CA4454F87B22489A4FAA7A16 /* QwertyPage.swift */,
 				B929FC191893F5D08A8A91EF /* SideList.swift */,
+				57FAE369D5B6D567C4BE40E7 /* StatsPage.swift */,
 				A398B18F61A50011D74D64A2 /* SymbolsPage.swift */,
 				02EA4EBD418D1C1FAC1A7EAB /* ToolboxPage.swift */,
+				BA74710F90C32A3964459508 /* TypingStats.swift */,
 				629A8D66530E05881EC96F27 /* Views.swift */,
 			);
 			path = Keyboard;
@@ -329,9 +335,11 @@
 				A686443D0DCD5F5915F5456B /* Punct.swift in Sources */,
 				A8F12E1203B98C7290A28F91 /* QwertyPage.swift in Sources */,
 				D27EFE55F9D3E6C5AFBF8151 /* SideList.swift in Sources */,
+				E4D3496E6E6CD2270BB6CC78 /* StatsPage.swift in Sources */,
 				5E85F9513F65F995447C39DC /* SymbolsPage.swift in Sources */,
 				C0FF88FFDECA76A9550163FB /* Theme.swift in Sources */,
 				655A8D23E79AD93EBE923612 /* ToolboxPage.swift in Sources */,
+				C0F783EA63744BCB5E84FACA /* TypingStats.swift in Sources */,
 				89C86F192BC13A3ECE5BD4F6 /* Views.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

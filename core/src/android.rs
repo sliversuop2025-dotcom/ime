@@ -10,7 +10,7 @@ use jni::sys::{jboolean, jint, jlong, jstring};
 
 use crate::engine::{Engine, Key, KeyResult};
 use crate::ffi::{
-    mobile_json, mobile_step, pime_clear_context, pime_clear_history, pime_close, pime_open, pime_set_english,
+    mobile_draft, mobile_json, mobile_prepare, mobile_step, pime_clear_context, pime_clear_history, pime_close, pime_open, pime_set_english,
     pime_set_journal,
 };
 
@@ -86,8 +86,57 @@ pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativeSelect(
     _class: JClass,
     handle: jlong,
     index: jint,
+    text: JString,
 ) -> jstring {
-    respond(&mut env, handle, |engine| engine.select_index(usize::try_from(index).unwrap_or(usize::MAX)))
+    let Some(text) = jstring_to_cstring(&mut env, &text) else {
+        return ptr::null_mut();
+    };
+    respond(&mut env, handle, |engine| {
+        engine.select_shown(usize::try_from(index).unwrap_or(usize::MAX), text.to_str().unwrap_or_default())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativeDraft(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    key: JString,
+    context: JString,
+    more: jboolean,
+) -> jstring {
+    let Some(key) = jstring_to_cstring(&mut env, &key) else {
+        return ptr::null_mut();
+    };
+    let context = if context.is_null() { None } else { jstring_to_cstring(&mut env, &context) };
+    respond(&mut env, handle, |engine| {
+        let context = context.as_ref().and_then(|c| c.to_str().ok());
+        mobile_draft(engine, key.to_str().unwrap_or_default(), context, more != 0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativeSettle(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    respond(&mut env, handle, Engine::settle_draft)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativePrepare(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    key: JString,
+    context: JString,
+) {
+    let Some(key) = jstring_to_cstring(&mut env, &key) else { return };
+    let context = if context.is_null() { None } else { jstring_to_cstring(&mut env, &context) };
+    if let Some(engine) = unsafe { engine_ptr(handle).as_mut() } {
+        mobile_prepare(engine, key.to_str().unwrap_or_default(), context.as_ref().and_then(|c| c.to_str().ok()));
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -167,6 +216,18 @@ pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativeClearHistory(
 ) {
     if handle != 0 {
         pime_clear_history(engine_ptr(handle));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_local_xiaozhi_ime_PimeNative_nativeSetFuzzy(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    flags: jint,
+) {
+    if let Some(engine) = unsafe { engine_ptr(handle).as_mut() } {
+        engine.set_sounds(flags as u32);
     }
 }
 

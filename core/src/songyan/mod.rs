@@ -7,17 +7,20 @@
 mod decoder;
 mod dict;
 mod ffi;
+mod user;
 
 use std::path::Path;
 
 use anyhow::Result;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, UserWord};
+use crate::fuzzy::KeyCosts;
 use crate::lattice::Lattice;
 use crate::model::{Cancel, Sentence};
 use decoder::{Decoder, context_of};
 use dict::Dict;
 use ffi::Scorer;
+use user::UserLexicon;
 
 const DICT_FILE: &str = "ice.bin";
 const LM_FILE: &str = "songyan_lm_18m_q4.sylm";
@@ -34,6 +37,7 @@ pub struct Songyan {
     dict: Dict,
     scorer: Scorer,
     decoder: Decoder,
+    user: UserLexicon,
     units: Vec<String>,
     /// (小写, 原样)，按小写排序。
     english: Vec<(String, String)>,
@@ -57,7 +61,7 @@ impl Songyan {
             .map(|w| (w.to_ascii_lowercase(), w.to_string()))
             .collect();
         english.sort();
-        Ok(Self { dict, scorer, decoder: Decoder::default(), units, english })
+        Ok(Self { dict, scorer, decoder: Decoder::default(), user: UserLexicon::default(), units, english })
     }
 
     fn complete_english(&mut self, context: &str, prefix: &str, k: usize) -> Result<Vec<Sentence>> {
@@ -106,9 +110,32 @@ impl Backend for Songyan {
         true
     }
 
+    fn set_user_words(&mut self, words: &[UserWord]) {
+        self.user = UserLexicon::build(&self.dict, words);
+        self.decoder.reset();
+    }
+
+    fn set_sounds(&mut self, flags: u32) {
+        self.decoder.set_sounds(&self.dict, flags);
+    }
+
+    fn set_slips(&mut self, slips: &[(u8, u8, u32)]) {
+        self.decoder.set_costs(KeyCosts::new(slips));
+    }
+
+    fn is_english(&self, word: &str) -> bool {
+        self.english.binary_search_by(|(w, _)| w.as_str().cmp(word)).is_ok()
+    }
+
     fn lattice(&mut self, context: &str, keys: &str, _width: usize, _cancel: Cancel) -> Result<Lattice> {
         let t9 = keys.bytes().any(|b| b.is_ascii_digit());
-        self.decoder.decode(&self.dict, &mut self.scorer, context, &keys.to_ascii_lowercase(), t9)
+        self.decoder.decode(&self.dict, &self.user, &mut self.scorer, context, &keys.to_ascii_lowercase(), t9)
+    }
+
+    fn draft(&mut self, context: &str, keys: &str) -> Option<Lattice> {
+        let t9 = keys.bytes().any(|b| b.is_ascii_digit());
+        let keys = keys.to_ascii_lowercase();
+        self.decoder.draft(&self.dict, &self.user, &mut self.scorer, context, &keys, t9).ok().flatten()
     }
 
     fn fuzzy(&mut self, context: &str, keys: &str, _width: usize, budget: u8, _cancel: Cancel) -> Result<Lattice> {

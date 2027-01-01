@@ -386,6 +386,10 @@ class SylmThreadPool {
       int v = std::atoi(env);
       if (v >= 1 && v <= 8) return static_cast<uint32_t>(v);
     }
+#if defined(SYLM_DEFAULT_THREADS)
+    // Local addition: set by core/build.rs for targets where waking parked workers costs too much.
+    return SYLM_DEFAULT_THREADS;
+#endif
 #if defined(__APPLE__)
     // Prefer performance core count on Apple Silicon / iOS so E-cores don't bottleneck barriers.
     int pcores = 0;

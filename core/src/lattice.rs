@@ -33,9 +33,11 @@ pub struct Hit {
     pub score: f32,
     /// 当作按错处理的地方有几处。
     pub errors: u8,
+    /// 用掉几个按键（不算分隔符）。模糊音下和拼音的字母数可能不同；0 表示就是拼音的字母数。
+    pub keys: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Lattice {
     /// 能用完全部按键的句子，最好的在前。
     pub sentences: Vec<Hit>,
@@ -154,13 +156,14 @@ fn readings_at(syllables: &[String], pattern: Pattern, start: usize) -> Vec<Read
 fn typed_at<'a>(keys: &str, node: usize, syllables: &'a [String]) -> HashMap<&'a str, Vec<Reading>> {
     let start = node / 2;
     let limit = keys[start..].find('\'').map_or(keys.len(), |i| start + i);
+    let costs = fuzzy::KeyCosts::default();
     syllables
         .iter()
         .map(|s| {
             let typed = if node % 2 == 1 {
                 fuzzy::carried(keys, start, limit, keys.as_bytes()[start - 2], s).into_iter().collect()
             } else {
-                fuzzy::readings(keys, start, limit, s)
+                fuzzy::readings(keys, start, limit, s, &costs)
             };
             let readings = typed
                 .into_iter()
@@ -384,7 +387,7 @@ impl Model {
                         units.extend(steps.units(step));
                         if path.tokens.is_empty() {
                             let text = self.vocab.token_text[step.id].clone();
-                            openings.push(Hit { text, units: units.clone(), score: value, errors });
+                            openings.push(Hit { text, units: units.clone(), score: value, errors, keys: 0 });
                         }
                         buckets[end.min(total + 1)].push(Path { score: path.score + value, tokens, units, errors });
                     }
@@ -402,7 +405,7 @@ impl Model {
             .into_iter()
             .filter_map(|path| {
                 let text: String = path.tokens.iter().map(|&t| self.vocab.token_text[t as usize].as_str()).collect();
-                seen.insert(text.clone()).then_some(Hit { text, units: path.units, score: path.score, errors: path.errors })
+                seen.insert(text.clone()).then_some(Hit { text, units: path.units, score: path.score, errors: path.errors, keys: 0 })
             })
             .take(width * (usize::from(budget) + 1))
             .collect();

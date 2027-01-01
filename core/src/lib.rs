@@ -16,6 +16,7 @@ pub mod lattice;
 pub mod model;
 pub mod prof;
 pub mod segment;
+pub mod sounds;
 pub mod songyan;
 pub mod t9;
 pub mod vocab;

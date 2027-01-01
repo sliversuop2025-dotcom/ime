@@ -49,7 +49,7 @@ final class NumberPage implements Page {
         Keys.add(bottom, back, 65);
         Keys.add(bottom, keys.text("123", 17, INSET_H, INSET_V,
                 () -> root.showPage(KeyboardRoot.PAGE_NUMPAD)), 41);
-        Keys.add(bottom, keys.text("空格", 14, INSET_H, INSET_V, () -> actions.type("space")), 137);
+        Keys.add(bottom, keys.text("空格", 14, INSET_H, INSET_V, () -> actions.type("space")).immediate(), 137);
         KeyView emoji = keys.key(INSET_H, INSET_V, () -> root.openOverlay(KeyboardRoot.OVERLAY_EMOJI));
         keys.icon(emoji, "gmd_sentiment_satisfied", 22);
         emoji.setContentDescription("表情");

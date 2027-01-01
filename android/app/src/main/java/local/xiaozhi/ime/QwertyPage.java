@@ -61,7 +61,7 @@ final class QwertyPage implements Page {
         shiftKey.setContentDescription("大写");
         Keys.add(third, shiftKey, 52.5f);
         addLetters(third, ROWS[2]);
-        KeyView delete = keys.key(INSET_H, INSET_V, () -> actions.type("backspace")).repeating();
+        KeyView delete = keys.key(INSET_H, INSET_V, () -> actions.type("backspace")).repeating().immediate();
         keys.face(delete, 7.5f, INSET_V, INSET_H, INSET_V, false);
         keys.icon(delete, "gmd_backspace", 22);
         delete.setContentDescription("删除");
@@ -79,7 +79,7 @@ final class QwertyPage implements Page {
         }
         Keys.add(bottom, comma, 41);
         Keys.add(bottom, keys.text(english ? "space" : "空格", 14, INSET_H, INSET_V,
-                () -> actions.type("space")), 137);
+                () -> actions.type("space")).immediate(), 137);
         Keys.add(bottom, keys.pair(english ? "英" : "拼", english ? "拼" : "英", INSET_H, INSET_V,
                 () -> actions.selectLayout(english ? root.chineseLayout() : Prefs.LAYOUT_ENGLISH)), 40);
         enter = new EnterKey(keys, INSET_H, INSET_V, () -> actions.type("enter"));
@@ -92,7 +92,12 @@ final class QwertyPage implements Page {
         Keys keys = root.keys();
         for (int i = 0; i < text.length(); i++) {
             String letter = String.valueOf(text.charAt(i));
-            KeyView key = keys.key(INSET_H, INSET_V, () -> tapLetter(letter));
+            KeyView key = keys.key(INSET_H, INSET_V, () -> tapLetter(letter)).immediate()
+                    .onWait(() -> {
+                        if (!english && shift == SHIFT_OFF) {
+                            root.actions().prepare(letter);
+                        }
+                    });
             letters.add(keys.label(key, letter, 21));
             letterKeys.add(key);
             Keys.add(row, key, 35);

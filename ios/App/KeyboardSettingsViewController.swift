@@ -6,6 +6,7 @@ final class KeyboardSettingsViewController: SettingsScreen {
     private static let heights = ["矮", "默认", "高"]
 
     private let choices = UIStackView()
+    private var soundsValue: UILabel?
 
     override var screenTitle: String { "键盘" }
 
@@ -13,8 +14,15 @@ final class KeyboardSettingsViewController: SettingsScreen {
         super.viewDidLoad()
         layoutCard()
         heightCard()
+        sounds()
         effects()
         appearance()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        let count = prefs.fuzzy.nonzeroBitCount
+        soundsValue?.text = count == 0 ? "关" : "\(count) 项"
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -131,6 +139,20 @@ final class KeyboardSettingsViewController: SettingsScreen {
         card.addArrangedSubview(box)
     }
 
+    private func sounds() {
+        section("输入")
+        let card = card()
+        let value = label("关", size: 14, color: Theme.pageTextSecondary)
+        soundsValue = value
+        let trailing = UIStackView(arrangedSubviews: [value, chevron()])
+        trailing.spacing = 8
+        trailing.alignment = .center
+        row(card, leading: nil, title: "模糊音", subtitle: "分不清的音当成同一个，只对 26 键全拼有效",
+            trailing: trailing) { [weak self] in
+            self?.navigationController?.pushViewController(FuzzySettingsViewController(), animated: true)
+        }
+    }
+
     private func effects() {
         section("按键效果")
         let card = card()
@@ -167,5 +189,26 @@ final class KeyboardSettingsViewController: SettingsScreen {
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
         sheet.popoverPresentationController?.sourceView = value
         present(sheet, animated: true)
+    }
+}
+
+/// 模糊音开关，每一类单独开。
+final class FuzzySettingsViewController: SettingsScreen {
+    /// 和 pime.h 里的位一一对应。
+    private static let sounds = ["z = zh", "c = ch", "s = sh", "n = l", "f = h", "r = l",
+                                 "an = ang", "en = eng", "in = ing", "ian = iang", "uan = uang"]
+
+    override var screenTitle: String { "模糊音" }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let card = card()
+        for (index, name) in FuzzySettingsViewController.sounds.enumerated() {
+            let flag = 1 << index
+            switchRow(card, title: name, on: prefs.fuzzy & flag != 0) { [weak self] on in
+                guard let self else { return }
+                prefs.fuzzy = on ? prefs.fuzzy | flag : prefs.fuzzy & ~flag
+            }
+        }
     }
 }

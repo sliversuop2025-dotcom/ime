@@ -51,6 +51,7 @@ final class NinePage: Page {
                 let key = keys.key(NinePage.insetH, NinePage.insetV) { [weak self] in
                     self?.press(digit)
                 }
+                key.immediate = digit != 1
                 let label = keys.label(key, text, size: 18)
                 key.accessibilityLabel = text
                 if digit == 1 {
@@ -69,9 +70,11 @@ final class NinePage: Page {
         if let globe {
             bottom.add(globe, weight: 44)
         }
-        bottom.add(keys.text("空格", size: 14, NinePage.insetH, NinePage.insetV) { [unowned root] in
+        let space = keys.text("空格", size: 14, NinePage.insetH, NinePage.insetV) { [unowned root] in
             root.actions?.type("space")
-        }, weight: globe == nil ? 141.5 : 97.5)
+        }
+        space.immediate = true
+        bottom.add(space, weight: globe == nil ? 141.5 : 97.5)
         bottom.add(keys.pair("拼", "英", NinePage.insetH, NinePage.insetV) { [unowned root] in
             root.actions?.selectLayout(Prefs.layoutEnglish)
         }, weight: 44.5)
@@ -86,6 +89,7 @@ final class NinePage: Page {
             root.actions?.type("backspace")
         }
         delete.repeats = true
+        delete.immediate = true
         keys.icon(delete, "delete.left.fill", size: 19)
         delete.accessibilityLabel = "删除"
         right.add(delete, length: rowHeight)

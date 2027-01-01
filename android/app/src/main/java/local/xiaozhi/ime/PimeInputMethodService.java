@@ -36,6 +36,7 @@ public final class PimeInputMethodService extends InputMethodService
         applyRecording();
         syncLayout();
         EngineHost.shared().start(this, this::onEngineReady);
+        TypingStatsReader.SHARED.start(this);
     }
 
     @Override
@@ -76,6 +77,7 @@ public final class PimeInputMethodService extends InputMethodService
         }
         clearContextOnSwitch(attribute);
         syncLayout();
+        EngineHost.shared().setFuzzy(prefs.fuzzy());
     }
 
     /** 切到另一个应用时丢掉上文，免得带到别处。 */
@@ -131,6 +133,8 @@ public final class PimeInputMethodService extends InputMethodService
             setInputView(onCreateInputView());
         } else if (Strings.CS.equalsAny(key, Prefs.LEARNING, Prefs.JOURNAL)) {
             applyRecording();
+        } else if (Strings.CS.equals(key, Prefs.FUZZY)) {
+            EngineHost.shared().setFuzzy(prefs.fuzzy());
         } else if (Strings.CS.equals(key, Prefs.LAYOUT)) {
             syncLayout();
             if (keyboard != null && keyboard.layout() != effectiveLayout()) {
@@ -180,7 +184,31 @@ public final class PimeInputMethodService extends InputMethodService
             }
             return;
         }
-        EngineHost.shared().key(key, contextBeforeCursor(), (reply, latest) -> applyEngine(key, reply, latest));
+        EngineHost.shared().key(key, typingContext(), new EngineHost.ReplyCallback() {
+            @Override
+            public void onReply(EngineReply reply, boolean latest) {
+                applyEngine(key, reply, latest);
+            }
+
+            @Override
+            public void onSettled(EngineReply reply) {
+                if (keyboard != null) {
+                    keyboard.settle(reply);
+                }
+            }
+        });
+    }
+
+    /** 组合中引擎沿用开头那次的上文，不必每个键都跨进程去读，目标应用卡顿时尤其慢。 */
+    private String typingContext() {
+        return keyboard != null && keyboard.composing() ? null : contextBeforeCursor();
+    }
+
+    @Override
+    public void prepare(String key) {
+        if (engineInUse() && EngineHost.shared().isReady()) {
+            EngineHost.shared().prepare(key, typingContext());
+        }
     }
 
     @Override
@@ -202,8 +230,8 @@ public final class PimeInputMethodService extends InputMethodService
     }
 
     @Override
-    public void pickCandidate(int index) {
-        EngineHost.shared().select(index, (reply, latest) -> applyEngine(StringUtils.EMPTY, reply, latest));
+    public void pickCandidate(int index, String text) {
+        EngineHost.shared().select(index, text, (reply, latest) -> applyEngine(StringUtils.EMPTY, reply, latest));
     }
 
     @Override

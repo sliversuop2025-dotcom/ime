@@ -5,7 +5,7 @@ mod keys_input;
 mod t9_input;
 mod typing;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Range, RangeInclusive};
 use std::path::Path;
 use std::sync::Arc;
@@ -17,8 +17,9 @@ use crate::backend::Backend;
 use crate::freq;
 use crate::history::{History, parse_units, unit_key};
 use crate::journal::Journal;
-use crate::lattice::Hit;
+use crate::lattice::{Hit, Lattice};
 use crate::model::Model;
+use crate::sounds;
 use crate::segment::{Segmenter, Unit};
 use crate::songyan::Songyan;
 use habit::{Finished, Learned, Pick};
@@ -53,13 +54,15 @@ const FIX_WIDTH: usize = 6;
 const MAX_FIXES: usize = 2;
 /// 纠错比原读法高出这么多才排第一，不低于第二个数时排第二，再低就不给。
 const FIX_LEAD: f32 = 2.0;
-const FIX_CLOSE: f32 = -1.5;
-/// 原读法里每个只打了声母或没打完的音节扣的分。简拼是常见打法，扣得轻。
+const FIX_CLOSE: f32 = -3.0;
+/// 原读法里每个只打了声母或没打完的音节扣的分。
 const FIX_SHORT_COST: f32 = 1.0;
 /// 纠错结果平均每个字的分低于它就是硬凑的。
 const FIX_FLOOR: f32 = -12.5;
 /// 第二个纠错和第一个最多差这么多。
 const FIX_SPREAD: f32 = 4.0;
+/// 靠模糊音才读得成的单字，按常用程度排时扣的分：`li` 先出“里”再出“你”。
+const BLURRED_CHAR: f32 = 3.0;
 /// 上屏后联想几个词。
 const ASSOCIATIONS: usize = 8;
 /// 打英文时最多给几个补全，每个词最多几个 token。
@@ -192,9 +195,16 @@ pub struct Candidate {
     /// 这个候选对应的拼音单位数。
     pub units: usize,
     pub source: &'static str,
+    /// 用掉几个按键（不算分隔符）；0 表示就是它拼音的字母数。
+    pub keys: usize,
 }
 
 impl Candidate {
+    /// 用掉几个按键，`units` 是它的拼音。
+    fn consumed(&self, units: &[Unit]) -> usize {
+        if self.keys > 0 { self.keys } else { units.iter().map(|u| u.text.len()).sum() }
+    }
+
     /// 在网格里占几列。按 16pt 字宽、64pt 列宽估算。
     pub fn span(&self) -> usize {
         (self.text.chars().count() * 16 + 30).div_ceil(64).clamp(1, COLUMNS)
@@ -280,6 +290,16 @@ pub struct Engine {
     defer: bool,
     /// 按键串变了，候选还没重算。
     stale: bool,
+    /// 正在用这份结果出草稿：不调用打分模型，纠错和英文补全留到定稿。
+    drafting: Option<Lattice>,
+    /// 最近一次草稿的候选和拼音。用户点的可能是草稿里的词，定稿里不一定还有。
+    draft: Vec<(Candidate, Vec<Unit>)>,
+    /// 打开了哪些模糊音，见 `sounds`。
+    sounds: u32,
+    /// 后端手里的个人词表是哪一版记录做的；空表示没有给过，或者学习关着。
+    personal: Option<u64>,
+    /// 后端个人词表里的词，它们在搜索里已经加过分。
+    user_words: HashSet<String>,
 }
 
 impl Engine {
@@ -329,6 +349,11 @@ impl Engine {
             anchor: String::new(),
             defer: false,
             stale: false,
+            drafting: None,
+            draft: Vec::new(),
+            sounds: 0,
+            personal: None,
+            user_words: HashSet::new(),
         };
         engine.warmup();
         Ok(engine)
@@ -409,7 +434,7 @@ impl Engine {
         self.candidates = words
             .into_iter()
             .filter(|w| w.text.chars().all(is_han) || w.text.chars().any(|c| c.is_ascii_alphabetic()))
-            .map(|w| Candidate { text: w.text, units: 0, source: "assoc" })
+            .map(|w| Candidate { text: w.text, units: 0, source: "assoc", keys: 0 })
             .collect();
         self.associating = !self.candidates.is_empty();
         let skip = committed.chars().count().saturating_sub(ANCHOR_CHARS);
@@ -438,7 +463,7 @@ impl Engine {
     /// 按上文补全英文单词，只给和原文不同的词。
     fn english_words(&mut self, context: &str, typed: &str, limit: usize, max_tokens: usize) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        if typed.len() > MAX_ENGLISH_KEYS || !typed.bytes().all(|b| b.is_ascii_alphabetic() || b == b'\'') {
+        if self.drafting.is_some() || typed.len() > MAX_ENGLISH_KEYS || !typed.bytes().all(|b| b.is_ascii_alphabetic() || b == b'\'') {
             return out;
         }
         // 多要两个，去掉和原文相同的之后还够。
@@ -460,9 +485,9 @@ impl Engine {
         self.units.clear();
         let typed = self.keys.clone();
         let context = self.full_context();
-        self.candidates.push(Candidate { text: typed.clone(), units: 0, source: "raw" });
+        self.candidates.push(Candidate { text: typed.clone(), units: 0, source: "raw", keys: 0 });
         let words = self.english_words(&context, &typed, ENGLISH_COMPLETIONS, ENGLISH_TOKENS);
-        self.candidates.extend(words.into_iter().map(|text| Candidate { text, units: 0, source: "en" }));
+        self.candidates.extend(words.into_iter().map(|text| Candidate { text, units: 0, source: "en", keys: 0 }));
     }
 
     /// 本次组合敲过的全部按键。
@@ -575,6 +600,69 @@ impl Engine {
         result
     }
 
+    /// 手机上分两步出候选的第一步：和 `handle_queued` 相同，但打字和退格先给不等打分模型的草稿。
+    /// 之后 `drafted` 为真，要再调用一次 `settle_draft` 拿定稿；这期间来了别的按键就不用调。
+    pub fn handle_draft(&mut self, key: Key, more: bool) -> KeyResult {
+        if more || self.english || !self.edits_only(&key) {
+            return self.handle_queued(key, more);
+        }
+        self.defer = true;
+        let mut result = self.handle(key);
+        self.defer = false;
+        if self.stale {
+            self.show_draft();
+            result.snapshot = self.snapshot();
+        }
+        result
+    }
+
+    /// 现在的候选是草稿。
+    pub fn drafted(&self) -> bool {
+        self.stale && !self.draft.is_empty()
+    }
+
+    /// 第二步：算出定稿。
+    pub fn settle_draft(&mut self) -> KeyResult {
+        self.flush();
+        KeyResult { handled: true, commit: None, snapshot: self.snapshot() }
+    }
+
+    fn show_draft(&mut self) {
+        self.sync_personal();
+        let context = self.full_context();
+        self.drafting = self.model.draft(&context, &self.keys);
+        // 给不出草稿时直接算定稿。
+        let ready = self.drafting.is_some();
+        self.refresh();
+        self.drafting = None;
+        if ready {
+            self.draft = self.candidates.iter().cloned().zip(self.spellings.iter().cloned()).collect();
+            self.stale = true;
+        }
+    }
+
+    /// 提前算好打这个键之后的结果，不改动当前输入。手指按下但还不确定算不算数时用。
+    pub fn prepare(&mut self, c: char) {
+        let types = if self.t9 { matches!(c, '2'..='9') } else { c.is_ascii_lowercase() };
+        if !types || self.english || !self.model.decodes_keys() {
+            return;
+        }
+        self.sync_personal();
+        let context = self.full_context();
+        let keys = format!("{}{c}", self.keys);
+        let _ = self.model.lattice(&context, &keys, self.options.width, None);
+    }
+
+    /// 这次刷新用的解码结果：出草稿时是现成的，否则现算。
+    fn decode(&mut self, context: &str) -> Lattice {
+        if let Some(lattice) = &mut self.drafting {
+            return std::mem::take(lattice);
+        }
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let cancel = Some((self.generation.as_ref(), generation));
+        self.model.lattice(context, &self.keys, self.options.width, cancel).unwrap_or_default()
+    }
+
     /// 补算排队期间没解码的按键。
     fn flush(&mut self) {
         if self.stale {
@@ -596,6 +684,7 @@ impl Engine {
         if !self.edits_only(&key) {
             self.flush();
         }
+        self.draft.clear();
         if self.associating && !self.keeps_association(&key) {
             self.reset();
         }
@@ -850,6 +939,7 @@ impl Engine {
         self.associating = false;
         self.anchor.clear();
         self.stale = false;
+        self.draft.clear();
     }
 
     /// 把整段按首选上屏。首选可能只覆盖前几个音节，要接着选剩下的部分。
@@ -889,6 +979,7 @@ impl Engine {
             return Some(text);
         }
         let shown = self.shown();
+        self.draft.clear();
         if c.units == 0 {
             // 原文和英文候选：直接上屏。英文键盘选词后带一个空格。
             let mut raw: String = self.chosen.iter().map(|(t, _)| t.as_str()).collect::<String>() + &c.text;
@@ -909,7 +1000,7 @@ impl Engine {
         };
         // 消耗掉这些单位对应的按键，分隔符一起去掉。九宫格里一个字母同样对应一个按键。
         // 纠错和习惯候选的拼音和按键可能对不上，它们总是吃掉全部按键。
-        let consumed: usize = used.iter().map(|u| u.text.len()).sum();
+        let consumed = c.consumed(&used);
         let mut seen = 0;
         let mut cut = 0;
         for (i, ch) in self.keys.char_indices() {
@@ -985,9 +1076,10 @@ impl Engine {
             self.units.clear();
             self.spellings.clear();
             self.syllables.clear();
-            self.candidates.push(Candidate { text: self.keys.clone(), units: 0, source: "raw" });
+            self.candidates.push(Candidate { text: self.keys.clone(), units: 0, source: "raw", keys: 0 });
             return;
         }
+        self.sync_personal();
         if self.t9 {
             self.refresh_t9();
         } else if self.model.decodes_keys() {
@@ -998,6 +1090,31 @@ impl Engine {
         self.apply_habits();
     }
 
+    /// 个人记录变过，就把新的个人词表和常按错的键交给自己搜词的后端。
+    fn sync_personal(&mut self) {
+        if !self.model.decodes_keys() {
+            return;
+        }
+        let wanted = self.options.learning.then(|| self.history.version());
+        if self.personal == wanted {
+            return;
+        }
+        let (words, slips) =
+            if wanted.is_some() { (self.history.user_words(), self.history.slips()) } else { (Vec::new(), Vec::new()) };
+        self.user_words = words.iter().map(|w| w.text.clone()).collect();
+        self.model.set_user_words(&words);
+        self.model.set_slips(&slips);
+        self.personal = wanted;
+    }
+
+    /// 打开哪些模糊音，每一位的意思见 `sounds`。
+    pub fn set_sounds(&mut self, flags: u32) {
+        if self.sounds != flags {
+            self.sounds = flags;
+            self.model.set_sounds(flags);
+        }
+    }
+
     /// 按引擎切出的拼音组候选（Feather 后端的全拼）。
     fn refresh_pinyin(&mut self) {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1005,12 +1122,12 @@ impl Engine {
         let Some(units) = segs.first().cloned() else {
             // 切不出拼音时多半在打英文：原文在前，后面是补全。
             self.units.clear();
-            self.candidates.push(Candidate { text: self.keys.clone(), units: 0, source: "raw" });
+            self.candidates.push(Candidate { text: self.keys.clone(), units: 0, source: "raw", keys: 0 });
             if self.chosen.is_empty() && self.keys.len() >= 2 {
                 let typed = self.keys.clone();
                 let context = self.full_context();
                 let words = self.english_words(&context, &typed, ENGLISH_COMPLETIONS, ENGLISH_TOKENS);
-                self.candidates.extend(words.into_iter().map(|text| Candidate { text, units: 0, source: "en" }));
+                self.candidates.extend(words.into_iter().map(|text| Candidate { text, units: 0, source: "en", keys: 0 }));
             }
             self.apply_corrections();
             self.suggest_fix();
@@ -1051,7 +1168,7 @@ impl Engine {
             let pinned = fresh || chars >= 3 || follows(&e.text) || e.prev2 == prev2;
             if ready && pinned {
                 if !out.iter().any(|c| c.text == e.text) {
-                    out.push(Candidate { text: e.text.clone(), units: chars, source: "user" });
+                    out.push(Candidate { text: e.text.clone(), units: chars, source: "user", keys: 0 });
                 }
             } else if chars == units.len() && !contested.iter().any(|(t, _)| *t == e.text) {
                 contested.push((e.text.clone(), ready));
@@ -1137,13 +1254,13 @@ impl Engine {
         let learned_source = |text: &str| if ranking.personal.contains_key(text) { "user" } else { "sentence" };
         for s in sentences.iter().take(5) {
             if !out.iter().any(|c| c.text == s.text) {
-                out.push(Candidate { text: s.text.clone(), units: window.len(), source: learned_source(&s.text) });
+                out.push(Candidate { text: s.text.clone(), units: window.len(), source: learned_source(&s.text), keys: 0 });
             }
         }
         // 比分没进前几名的个人记录也要选得到。
         for (text, _) in contested.iter().filter(|(_, ready)| *ready) {
             if !out.iter().any(|c| c.text == *text) {
-                out.push(Candidate { text: text.clone(), units: units.len(), source: "user" });
+                out.push(Candidate { text: text.clone(), units: units.len(), source: "user", keys: 0 });
             }
         }
         // 这串字母也可能是英文：原文和补全排在整句后面。前面没有汉字候选时不加，免得占了首选。
@@ -1154,8 +1271,8 @@ impl Engine {
         {
             let typed = self.keys.clone();
             let words = self.english_words(&context, &typed, MIXED_COMPLETIONS, 1);
-            out.push(Candidate { text: typed, units: 0, source: "raw" });
-            out.extend(words.into_iter().map(|text| Candidate { text, units: 0, source: "en" }));
+            out.push(Candidate { text: typed, units: 0, source: "raw", keys: 0 });
+            out.extend(words.into_iter().map(|text| Candidate { text, units: 0, source: "en", keys: 0 }));
         }
 
         // 3. 开头的词和单字，取自第一步解码，常用的在前。
@@ -1169,9 +1286,9 @@ impl Engine {
         for (_, text) in ranked {
             let n = text.chars().count();
             if n >= 2 {
-                words.push(Candidate { text, units: n, source: "word" });
+                words.push(Candidate { text, units: n, source: "word", keys: 0 });
             } else {
-                chars.push(Candidate { text, units: 1, source: "char" });
+                chars.push(Candidate { text, units: 1, source: "char", keys: 0 });
             }
         }
         // 个人记录里的短词和单字按权重插到同类前面，单字不越过模型首选。
@@ -1183,7 +1300,7 @@ impl Engine {
             let target = if n >= 2 { &mut words } else { &mut chars };
             if *w >= 1.0 && !target.iter().any(|c| c.text == e.text) && n < units.len() {
                 let at = if n >= 2 { 0 } else { 1.min(target.len()) };
-                target.insert(at, Candidate { text: e.text.clone(), units: n, source: "user" });
+                target.insert(at, Candidate { text: e.text.clone(), units: n, source: "user", keys: 0 });
             }
         }
         for c in words.into_iter().chain(chars) {
@@ -1192,7 +1309,7 @@ impl Engine {
             }
         }
         if out.is_empty() {
-            out.push(Candidate { text: self.keys.clone(), units: 0, source: "raw" });
+            out.push(Candidate { text: self.keys.clone(), units: 0, source: "raw", keys: 0 });
         }
         self.candidates = out;
         self.prefer_common_chars();
@@ -1210,7 +1327,10 @@ impl Engine {
         let aligned = self.t9 || self.model.decodes_keys();
         let letters = self.keys.bytes().filter(|&b| b != b'\'').count();
         // 开头连续的完整音节一共占多少个字母。
-        let readable: usize = self.units.iter().take_while(|u| u.kind == 'f').map(|u| u.text.len()).sum();
+        let readable: usize = match sounds::lengths(&self.units, &self.keys.replace('\'', ""), self.sounds) {
+            Some(lengths) => self.units.iter().zip(lengths).take_while(|(u, _)| u.kind == 'f').map(|(_, n)| n).sum(),
+            None => self.units.iter().take_while(|u| u.kind == 'f').map(|u| u.text.len()).sum(),
+        };
         // 每个候选：(是否用掉全部按键, 是不是硬凑的词, 单字时的 (字, 拼音单位))。
         let shapes: Vec<(bool, bool, Option<(char, &Unit)>)> = self
             .candidates
@@ -1222,7 +1342,7 @@ impl Engine {
                 } else {
                     &self.units[..c.units.min(self.units.len())]
                 };
-                let consumed = units.iter().map(|u| u.text.len()).sum::<usize>();
+                let consumed = c.consumed(units);
                 let covers = if aligned { consumed == letters } else { c.units == self.units.len() };
                 let forced = c.source == "word" && !covers && consumed <= readable && units.iter().any(|u| u.kind != 'f');
                 let mut chars = c.text.chars();
@@ -1266,7 +1386,10 @@ impl Engine {
                     return (4, 0.0);
                 }
                 let Some(previous) = previous else { return (opening, 0.0) };
-                let common = |(ch, u): (char, &Unit)| self.model.commonness(ch, u.kind, &u.text);
+                let blurred = |u: &Unit| self.sounds != 0 && !self.t9 && u.kind == 'f' && !self.keys.starts_with(&u.text);
+                let common = |(ch, u): (char, &Unit)| {
+                    self.model.commonness(ch, u.kind, &u.text) - if blurred(u) { BLURRED_CHAR } else { 0.0 }
+                };
                 match single {
                     Some(s) if covers && (!has_full || s.1.kind == 'f') => {
                         let pair = self.history.pair_weight(previous, &c.text) as f32;
@@ -1312,7 +1435,7 @@ impl Engine {
             }
             None => at.min(self.candidates.len()),
         };
-        self.candidates.insert(at, Candidate { text: text.to_string(), units: units.len(), source });
+        self.candidates.insert(at, Candidate { text: text.to_string(), units: units.len(), source, keys: 0 });
         if aligned {
             self.spellings.insert(at, units.clone());
         }
@@ -1349,6 +1472,9 @@ impl Engine {
     /// 第一次打错、还没有记录时，允许按错键再解一遍，把更像话的读法给出来。
     fn suggest_fix(&mut self) {
         let letters = self.keys.bytes().filter(u8::is_ascii_lowercase).count();
+        if self.drafting.is_some() {
+            return;
+        }
         if !FIX_LETTERS.contains(&letters)
             || !self.keys.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'')
             || !self.history.corrections(&self.keys).is_empty()

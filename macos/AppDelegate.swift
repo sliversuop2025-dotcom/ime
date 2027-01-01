@@ -20,6 +20,19 @@ final class EngineHost {
     let modeHint = ModeHint()
     private var clientBundle: String?
 
+    /// 和 core/include/pime.h 里的位一一对应。
+    static let sounds = ["z = zh", "c = ch", "s = sh", "n = l", "f = h", "r = l",
+                         "an = ang", "en = eng", "in = ing", "ian = iang", "uan = uang"]
+
+    /// 打开的模糊音，按位组合，存在偏好设置里。
+    var fuzzy: Int {
+        get { UserDefaults.standard.integer(forKey: "fuzzy") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "fuzzy")
+            if let engine { pime_set_fuzzy(engine, UInt32(newValue)) }
+        }
+    }
+
     /// 切到另一个应用时丢掉上文，免得带到别处。
     func activate(bundle: String?) {
         guard bundle != clientBundle else { return }
@@ -47,6 +60,7 @@ final class EngineHost {
             // 上屏后不推荐下一个词。
             pime_set_association(engine, false)
             pime_set_hardware_keyboard(engine, true)
+            pime_set_fuzzy(engine, UInt32(fuzzy))
         }
         TypingStatsReader.shared.start(directory: support)
     }

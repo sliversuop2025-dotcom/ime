@@ -165,7 +165,7 @@ final class ExpandedPage: Page {
             let text = candidates[index].text
             let cell = FlatButton(color: Theme.key) { [unowned root] in
                 root.keys.feedback.press()
-                root.actions?.pickCandidate(index)
+                root.actions?.pickCandidate(index, text: text)
             }
             cell.text(text, size: 18)
             cell.titleLabel?.lineBreakMode = .byTruncatingHead

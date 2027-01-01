@@ -22,6 +22,8 @@ public final class EngineReply {
     public final boolean composing;
     /** 没有预编辑文字，all 是上屏后联想的词。 */
     public final boolean associating;
+    /** 候选还没经过打分模型，定稿随后就到。 */
+    public final boolean draft;
 
     private EngineReply(JSONObject obj) {
         handled = obj.optBoolean("handled", false);
@@ -33,6 +35,7 @@ public final class EngineReply {
         highlight = obj.optInt("highlight", 0);
         composing = obj.optBoolean("composing", false);
         associating = obj.optBoolean("associating", false);
+        draft = obj.optBoolean("draft", false);
     }
 
     public boolean hasCommit() {

@@ -8,6 +8,15 @@ use crate::lattice::Lattice;
 use crate::model::{Cancel, Model, Sentence};
 use crate::segment::Unit;
 
+/// 用户选过的一个词，给自己搜词的后端用。
+#[derive(Clone, Debug)]
+pub struct UserWord {
+    pub syllables: Vec<String>,
+    pub text: String,
+    /// 随时间衰减后的使用次数。
+    pub weight: f32,
+}
+
 pub trait Backend: Send {
     /// 切分器用的拼音单位表，例如 "f:san"、"p:s"。
     fn units(&self) -> &[String];
@@ -34,10 +43,29 @@ pub trait Backend: Send {
         false
     }
 
+    /// 换上新的个人词表。不自己搜词的后端用不到。
+    fn set_user_words(&mut self, _words: &[UserWord]) {}
+
+    /// 打开哪些模糊音，每一位的意思见 `sounds`。
+    fn set_sounds(&mut self, _flags: u32) {}
+
+    /// 用户把哪个键按成了哪个键、各几次：(敲的, 想敲的, 次数)。
+    fn set_slips(&mut self, _slips: &[(u8, u8, u32)]) {}
+
+    /// 是不是词表里的英文单词。
+    fn is_english(&self, _word: &str) -> bool {
+        false
+    }
+
     /// 按键串上的整句和开头字词。
     fn lattice(&mut self, context: &str, keys: &str, width: usize, cancel: Cancel) -> Result<Lattice>;
 
-    /// 同上，但整段最多当作按错 `budget` 处。
+    /// 不等打分模型的 `lattice`，手机上先拿它显示。给不出来时返回空，直接用 `lattice`。
+    fn draft(&mut self, _context: &str, _keys: &str) -> Option<Lattice> {
+        None
+    }
+
+    /// 和 `lattice` 相同，但整段最多当作按错 `budget` 处。
     fn fuzzy(&mut self, context: &str, keys: &str, width: usize, budget: u8, cancel: Cancel) -> Result<Lattice>;
 
     /// 给定上文，每段文字的对数概率。

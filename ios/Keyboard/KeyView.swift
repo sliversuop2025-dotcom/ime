@@ -28,6 +28,8 @@ final class KeyView: UIView {
     var onTap: (() -> Void)?
     var onLongPress: (() -> Void)?
     var repeats = false
+    /// 按下时就触发，不等手指抬起。只给没有长按动作的键用。
+    var immediate = false
 
     private weak var bubble: KeyBubble?
     private var bubbleText = ""
@@ -98,11 +100,14 @@ final class KeyView: UIView {
         } else if onLongPress != nil {
             schedule(KeyView.longPressDelay)
         }
+        if immediate {
+            onTap?()
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let tracking, touches.contains(tracking) else { return }
-        let fired = longFired
+        let fired = longFired || immediate
         release()
         if !fired {
             onTap?()

@@ -79,13 +79,36 @@ final class PinyinIMEInputController: IMKInputController {
     override func menu() -> NSMenu! {
         let menu = NSMenu()
         menu.addItem(statsItem())
+        menu.addItem(fuzzyItem())
         return menu
+    }
+
+    private func fuzzyItem() -> NSMenuItem {
+        let submenu = NSMenu()
+        let flags = EngineHost.shared.fuzzy
+        for (index, name) in EngineHost.sounds.enumerated() {
+            let item = NSMenuItem(title: name, action: #selector(toggleFuzzy(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            item.state = flags & (1 << index) != 0 ? .on : .off
+            submenu.addItem(item)
+        }
+        let item = NSMenuItem(title: "模糊音", action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        return item
+    }
+
+    /// 输入法菜单的点击由系统转发，参数是一个字典，菜单项在里面。
+    @objc private func toggleFuzzy(_ sender: Any?) {
+        let forwarded = (sender as? [AnyHashable: Any])?[kIMKCommandMenuItemName] as? NSMenuItem
+        guard let item = forwarded ?? sender as? NSMenuItem else { return }
+        EngineHost.shared.fuzzy ^= 1 << item.tag
     }
 
     private func statsItem() -> NSMenuItem {
         let stats = TypingStatsReader.shared.snapshot()
         let title = stats.totalChars > 0
-            ? "今日 \(stats.todayChars) 字 · 总计 \(stats.totalChars) 字 · 最快 \(stats.fastest) 字/分"
+            ? "今日 \(stats.todayChars) 字 · 总计 \(Self.formatChars(stats.totalChars)) 字 · 最快 \(stats.fastest) 字/分"
             : "暂无记录"
         // 禁用的菜单项会变灰，所以保持启用，挂一个什么都不做的动作。
         let item = NSMenuItem(title: title, action: #selector(ignoreClick), keyEquivalent: "")
@@ -94,6 +117,14 @@ final class PinyinIMEInputController: IMKInputController {
     }
 
     @objc private func ignoreClick() {}
+
+    /// 一万字起改成 xx万，整万不带小数。
+    private static func formatChars(_ n: Int) -> String {
+        guard n >= 10_000 else { return "\(n)" }
+        let tenths = (n + 500) / 1_000
+        if tenths % 10 == 0 { return "\(tenths / 10)万" }
+        return "\(tenths / 10).\(tenths % 10)万"
+    }
 
     /// 单独按一下左或右 Shift 切换中英文。和别的键、鼠标组合，或按住太久都不算。
     private func handleShift(_ event: NSEvent, client: IMKTextInput) {

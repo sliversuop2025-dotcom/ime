@@ -28,6 +28,7 @@ final class Prefs {
     static final String APPEARANCE = "appearance";
     static final String LEARNING = "learning";
     static final String JOURNAL = "journal";
+    static final String FUZZY = "fuzzy";
     static final String RECENT_EMOJI = "recent_emoji";
 
     private final SharedPreferences store;
@@ -95,6 +96,11 @@ final class Prefs {
 
     boolean journal() {
         return store.getBoolean(JOURNAL, true);
+    }
+
+    /** 打开的模糊音，按位组合。 */
+    int fuzzy() {
+        return store.getInt(FUZZY, 0);
     }
 
     String recentEmoji() {

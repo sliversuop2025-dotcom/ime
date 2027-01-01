@@ -111,6 +111,12 @@ final class Prefs {
         set { common.set(newValue, forKey: "journal") }
     }
 
+    /// 打开的模糊音，按位组合，见 pime.h。
+    var fuzzy: Int {
+        get { common.integer(forKey: "fuzzy") }
+        set { common.set(newValue, forKey: "fuzzy") }
+    }
+
     // MARK: 清空记录
 
     /// 记录在键盘扩展的沙盒里，应用只能留个请求，键盘下次弹出时执行。

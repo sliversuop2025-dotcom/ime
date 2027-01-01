@@ -181,7 +181,7 @@ final class ExpandedPage implements Page {
             cell.setBackground(palette.flat(palette.color(R.color.ime_key), 0));
             cell.setOnClickListener(v -> {
                 keys.feedback.press(v);
-                root.actions().pickCandidate(index);
+                root.actions().pickCandidate(index, text);
             });
             Keys.add(row, cell, span(text));
         }

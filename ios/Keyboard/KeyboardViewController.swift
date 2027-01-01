@@ -27,6 +27,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardActions {
     override func viewDidLoad() {
         super.viewDidLoad()
         startEngine()
+        TypingStatsReader.shared.start(directory: FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask)[0])
         // iOS 27 上键盘扩展不一定走到 viewWillAppear，界面要在这里就搭好。
         configure()
     }
@@ -88,6 +90,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardActions {
 
     private func refresh() {
         engine.setLearning(prefs.learning)
+        engine.setFuzzy(prefs.fuzzy)
         engine.setJournal(prefs.journal)
         configure()
     }
@@ -198,7 +201,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardActions {
             return
         }
         pending += 1
-        engine.key(key, context: contextBeforeCursor()) { [weak self] reply, latest in
+        engine.key(key, context: contextBeforeCursor(), settled: { [weak self] reply in
+            self?.keyboard?.settle(reply)
+        }) { [weak self] reply, latest in
             guard let self else { return }
             pending -= 1
             apply(key, reply, latest: latest)
@@ -220,8 +225,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardActions {
         }
     }
 
-    func pickCandidate(_ index: Int) {
-        engine.select(index) { [weak self] reply, latest in
+    func pickCandidate(_ index: Int, text: String) {
+        engine.select(index, text: text) { [weak self] reply, latest in
             self?.apply("", reply, latest: latest)
         }
     }

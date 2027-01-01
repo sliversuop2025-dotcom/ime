@@ -17,6 +17,10 @@ public final class KeyboardSettingsActivity extends SettingsScreen {
     private static final String[] APPEARANCES = {"跟随系统", "浅色", "深色"};
     private static final String[] HEIGHTS = {"矮", "默认", "高"};
 
+    /** 和 core/include/pime.h 里的位一一对应。 */
+    private static final String[] SOUNDS = {"z = zh", "c = ch", "s = sh", "n = l", "f = h", "r = l",
+            "an = ang", "en = eng", "in = ing", "ian = iang", "uan = uang"};
+
     private LinearLayout choices;
 
     @Override
@@ -29,6 +33,7 @@ public final class KeyboardSettingsActivity extends SettingsScreen {
         super.onCreate(savedInstanceState);
         layoutCard();
         heightCard();
+        sounds();
         effects();
         appearance();
     }
@@ -105,6 +110,36 @@ public final class KeyboardSettingsActivity extends SettingsScreen {
         LinearLayout.LayoutParams params = fill();
         params.setMargins(dp(10), 0, dp(10), dp(8));
         card.addView(slider, params);
+    }
+
+    private void sounds() {
+        section("输入");
+        LinearLayout card = card();
+        TextView value = text(soundsSummary(), 14, R.color.page_text_secondary);
+        LinearLayout trailing = new LinearLayout(this);
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        trailing.addView(value);
+        trailing.addView(chevron());
+        row(card, null, "模糊音", "分不清的音当成同一个，只对 26 键全拼有效", trailing, () -> {
+            boolean[] checked = new boolean[SOUNDS.length];
+            for (int i = 0; i < SOUNDS.length; i++) {
+                checked[i] = (prefs.fuzzy() & 1 << i) != 0;
+            }
+            new MaterialAlertDialogBuilder(this)
+                    .setTitle("模糊音")
+                    .setMultiChoiceItems(SOUNDS, checked, (dialog, which, on) -> {
+                        int flags = prefs.fuzzy();
+                        prefs.putInt(Prefs.FUZZY, on ? flags | 1 << which : flags & ~(1 << which));
+                        value.setText(soundsSummary());
+                    })
+                    .setPositiveButton("完成", null)
+                    .show();
+        });
+    }
+
+    private String soundsSummary() {
+        int count = Integer.bitCount(prefs.fuzzy());
+        return count == 0 ? "关" : count + " 项";
     }
 
     private void effects() {

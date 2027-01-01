@@ -1,5 +1,7 @@
 //! 全拼的容错匹配：某个音节从某个位置起，允许一处按键错误时能怎么打出来。
 
+use std::collections::HashMap;
+
 use crate::t9::initial_len;
 
 /// 一处按键错误的扣分，越常见扣得越少。
@@ -16,6 +18,29 @@ const NEIGHBORS: [&str; 26] = [
     "bhjm", "iklp", "ol", "wa", "edft", "awedxz", "rfgy", "yhji", "cfgb", "qase", "zsdc", "tghu", "asx",
 ];
 
+/// 最多把常按错的键当成多轻的错。
+const FREQUENT: f32 = -2.5;
+/// 用户每多按错一次同样的键，扣分减轻的快慢。
+const FAMILIAR: f32 = 0.5;
+
+/// 按到邻键的扣分。用户常按错的那几对键扣得轻，没有记录时都是 `NEIGHBOR`。
+#[derive(Clone, Default)]
+pub struct KeyCosts {
+    /// (敲的, 想敲的) -> 扣分。
+    slips: HashMap<(u8, u8), f32>,
+}
+
+impl KeyCosts {
+    pub fn new(slips: &[(u8, u8, u32)]) -> Self {
+        let cost = |count: u32| (NEIGHBOR + FAMILIAR * (count as f32).ln_1p()).min(FREQUENT);
+        Self { slips: slips.iter().map(|&(typed, wanted, count)| ((typed, wanted), cost(count))).collect() }
+    }
+
+    fn neighbor(&self, typed: u8, wanted: u8) -> f32 {
+        self.slips.get(&(typed, wanted)).copied().unwrap_or(NEIGHBOR)
+    }
+}
+
 /// 一个音节在某个位置的一种打法。
 #[derive(Debug, PartialEq)]
 pub struct Typed<'a> {
@@ -31,15 +56,15 @@ pub struct Typed<'a> {
     pub carries: bool,
 }
 
-fn neighbors(typed: u8, wanted: u8) -> bool {
+pub(crate) fn neighbors(typed: u8, wanted: u8) -> bool {
     wanted.is_ascii_lowercase() && NEIGHBORS[usize::from(wanted - b'a')].as_bytes().contains(&typed)
 }
 
 /// `typed` 和 `wanted` 一样长、只差一处时，返回这处错误的扣分。
-fn same_length(typed: &[u8], wanted: &[u8]) -> Option<f32> {
+fn same_length(typed: &[u8], wanted: &[u8], costs: &KeyCosts) -> Option<f32> {
     let differ: Vec<usize> = (0..wanted.len()).filter(|&i| typed[i] != wanted[i]).collect();
     match differ[..] {
-        [i] if neighbors(typed[i], wanted[i]) => Some(NEIGHBOR),
+        [i] if neighbors(typed[i], wanted[i]) => Some(costs.neighbor(typed[i], wanted[i])),
         [i, j] if j == i + 1 && typed[i] == wanted[j] && typed[j] == wanted[i] => Some(SWAPPED),
         _ => None,
     }
@@ -59,7 +84,7 @@ pub fn carried<'a>(keys: &str, start: usize, limit: usize, first: u8, syllable: 
 }
 
 /// `keys` 里从 `start` 起打出 `syllable` 的各种方式。`limit` 是这一段的末尾（分隔符或结尾）。
-pub fn readings<'a>(keys: &str, start: usize, limit: usize, syllable: &'a str) -> Vec<Typed<'a>> {
+pub fn readings<'a>(keys: &str, start: usize, limit: usize, syllable: &'a str, costs: &KeyCosts) -> Vec<Typed<'a>> {
     let rest = &keys.as_bytes()[start..limit];
     let wanted = syllable.as_bytes();
     let len = wanted.len();
@@ -86,7 +111,7 @@ pub fn readings<'a>(keys: &str, start: usize, limit: usize, syllable: &'a str) -
         out.push(Typed { carries: true, ..edit(start + len + 1, SWAPPED) });
     }
     if rest.len() >= len
-        && let Some(penalty) = same_length(&rest[..len], wanted)
+        && let Some(penalty) = same_length(&rest[..len], wanted, costs)
     {
         out.push(edit(start + len, penalty));
     }
@@ -104,7 +129,7 @@ mod tests {
     use super::*;
 
     fn edits(keys: &str, syllable: &str) -> Vec<(usize, f32)> {
-        readings(keys, 0, keys.len(), syllable).iter().filter(|t| t.edited).map(|t| (t.end, t.penalty)).collect()
+        readings(keys, 0, keys.len(), syllable, &KeyCosts::default()).iter().filter(|t| t.edited).map(|t| (t.end, t.penalty)).collect()
     }
 
     #[test]
@@ -118,6 +143,11 @@ mod tests {
         assert!(edits("s", "a").is_empty());
         // kyei：ke 多用掉一个字母，欠下的 y 由下一个音节认领。
         assert!(edits("kyei", "ke").contains(&(3, SWAPPED)));
+        // 常按错的键扣得轻，但不会轻过上限；没按错过的照旧。
+        let costs = KeyCosts::new(&[(b'u', b'i', 3), (b'o', b'i', 10_000)]);
+        assert!(costs.neighbor(b'u', b'i') > NEIGHBOR && costs.neighbor(b'u', b'i') < FREQUENT);
+        assert_eq!(costs.neighbor(b'o', b'i'), FREQUENT);
+        assert_eq!(costs.neighbor(b'i', b'u'), NEIGHBOR);
         assert_eq!(carried("kyei", 3, 4, b'y', "yi").map(|t| t.end), Some(4));
     }
 }

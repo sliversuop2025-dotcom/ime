@@ -188,6 +188,18 @@ impl Dict {
         (std::str::from_utf8(&self.map[start..end]).unwrap_or(""), f32_at(&self.map, at + 4))
     }
 
+    /// 读作这些音节的词 `text` 的词频对数，词表里没有时为空。
+    pub fn word(&self, syllables: &[u16], text: &str) -> Option<f32> {
+        let mut node = self.node(0);
+        for &s in syllables {
+            let mut next = None;
+            self.children(&node, s, s + 1, |child, _| next = Some(child));
+            node = self.node(next?);
+        }
+        let entries = node.first_entry..node.first_entry + u32::from(node.entries);
+        entries.map(|i| self.entry(i)).find(|(t, _)| *t == text).map(|(_, lf)| lf)
+    }
+
     /// 对 `node` 的每个音节编号落在 `lo..hi` 的子节点调用 `found`。
     pub fn children(&self, node: &Node, lo: u16, hi: u16, mut found: impl FnMut(u32, u16)) {
         let first = node.first_child;

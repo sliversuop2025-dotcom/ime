@@ -25,7 +25,11 @@ def load(spec):
                 cols = line.rstrip("\n").split("\t")
                 if len(cols) < 3:
                     continue
-                ms = [float(x) for x in cols[2].split(",") if x]
+                try:
+                    ms = [float(x) for x in cols[2].split(",") if x]
+                except ValueError:
+                    # 进程中途被杀时两行会粘在一起，这种行不算。
+                    continue
                 rows[cols[0]] = ([c for c in cols[1].split("\x01") if c], ms)
     return name, rows
 

@@ -56,6 +56,9 @@ final class NinePage implements Page {
                         actions.type(String.valueOf(digit));
                     }
                 });
+                if (digit != 1) {
+                    key.immediate();
+                }
                 TextView label = keys.label(key, LETTERS[r][c], 18);
                 key.setContentDescription(LETTERS[r][c]);
                 if (digit == 1) {
@@ -69,14 +72,14 @@ final class NinePage implements Page {
 
         LinearLayout bottom = keys.row();
         Keys.add(bottom, keys.text("123", 16, INSET_H, INSET_V, () -> root.showPage(KeyboardRoot.PAGE_NUMPAD)), 45.5f);
-        Keys.add(bottom, keys.text("空格", 14, INSET_H, INSET_V, () -> actions.type("space")), 141.5f);
+        Keys.add(bottom, keys.text("空格", 14, INSET_H, INSET_V, () -> actions.type("space")).immediate(), 141.5f);
         Keys.add(bottom, keys.pair("拼", "英", INSET_H, INSET_V,
                 () -> actions.selectLayout(Prefs.LAYOUT_ENGLISH)), 44.5f);
         middle.addView(bottom, Keys.high(rowHeight));
         Keys.add(view, middle, 230.7f);
 
         LinearLayout right = keys.column();
-        KeyView delete = keys.key(INSET_H, INSET_V, () -> actions.type("backspace")).repeating();
+        KeyView delete = keys.key(INSET_H, INSET_V, () -> actions.type("backspace")).repeating().immediate();
         keys.icon(delete, "gmd_backspace", 22);
         delete.setContentDescription("删除");
         right.addView(delete, Keys.high(rowHeight));

@@ -58,7 +58,8 @@ final class ToolboxPage implements Page {
         row.addView(tile(iconView("gmd_sentiment_satisfied", false), "表情", false,
                 () -> root.openOverlay(KeyboardRoot.OVERLAY_EMOJI)), Keys.wide(1));
         row.addView(vibrateTile(), Keys.wide(1));
-        fill(row, COLUMNS - 3);
+        row.addView(tile(iconView("gmd_bar_chart", false), "统计", false,
+                () -> root.openOverlay(KeyboardRoot.OVERLAY_STATS)), Keys.wide(1));
         return row;
     }
 

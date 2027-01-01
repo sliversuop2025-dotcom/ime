@@ -70,11 +70,29 @@ def report(events):
         print("\n最常没排到第一的（按键 -> 结果，次数）")
         for (keys, text), count in misses.most_common(TOP_MISSES):
             print(f"  {keys} -> {text}  {count}")
+    wrong = slips([c for c in commits if c["id"] not in erased])
+    if wrong:
+        print("\n常按错的键（想按 -> 实际按，次数；开了模糊音时 n/l 这类也算在内）")
+        for (wanted, typed), count in wrong.most_common(TOP_MISSES):
+            print(f"  {wanted} -> {typed}  {count}")
     dropped = Counter(e["keys"] for e in events if e["type"] == "abandon")
     if dropped:
         print("\n最常打一半放弃的按键")
         for keys, count in dropped.most_common(TOP_MISSES):
             print(f"  {keys}  {count}")
+
+
+def slips(commits):
+    """从用户认可的结果里数出“想按 -> 实际按”，只看长度相同、差一个键的。"""
+    found = Counter()
+    for pick in (p for c in commits for p in c["picks"]):
+        typed, wanted = pick["keys"].replace("'", ""), pick["pinyin"].replace(" ", "")
+        if len(typed) != len(wanted) or not typed.isalpha() or not wanted.isalpha():
+            continue
+        wrong = [(w, t) for t, w in zip(typed, wanted) if t != w]
+        if len(wrong) == 1:
+            found[wrong[0]] += 1
+    return found
 
 
 def export_cases(events, path):

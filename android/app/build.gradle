@@ -27,6 +27,8 @@ android {
     buildTypes {
         release {
             minifyEnabled false
+            // 只在自己手机上装，用调试签名就能直接覆盖原来的 debug 包，个人记录不丢。
+            signingConfig signingConfigs.debug
         }
     }
 

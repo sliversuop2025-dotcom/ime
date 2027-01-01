@@ -65,8 +65,9 @@ final class NumberPage: Page {
         bottom.add(keys.text("123", size: 17, h, v) { [unowned root] in
             root.showPage(KeyboardRootView.pageNumpad)
         }, weight: 41)
-        bottom.add(keys.text("空格", size: 14, h, v) { [unowned root] in root.actions?.type("space") },
-                   weight: globe == nil ? 137 : 97)
+        let space = keys.text("空格", size: 14, h, v) { [unowned root] in root.actions?.type("space") }
+        space.immediate = true
+        bottom.add(space, weight: globe == nil ? 137 : 97)
         let emoji = keys.key(h, v) { [unowned root] in root.openOverlay(KeyboardRootView.overlayEmoji) }
         keys.icon(emoji, "face.smiling", size: 19)
         emoji.accessibilityLabel = "表情"

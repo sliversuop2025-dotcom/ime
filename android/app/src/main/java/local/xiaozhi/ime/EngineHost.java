@@ -3,6 +3,7 @@ package local.xiaozhi.ime;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -22,12 +23,20 @@ public final class EngineHost {
     public interface ReplyCallback {
         /** latest 为 false 时后面还有按键在处理，界面可以不刷新，但上屏文字不能丢。 */
         void onReply(EngineReply reply, boolean latest);
+
+        /** 刚才给的是草稿，这是算完的候选。只用来刷新界面。 */
+        default void onSettled(EngineReply reply) {
+        }
     }
 
     private static final EngineHost SHARED = new EngineHost();
     private static final int MAX_SELECTIONS = 32;
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    /** 候选等着这个线程算完才能显示，优先级和界面绘制一致，免得被后台任务挤掉。 */
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(task -> new Thread(() -> {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
+        task.run();
+    }, "pime-engine"));
     private final Handler main = new Handler(Looper.getMainLooper());
     /** 已经发给引擎线程、还没开始处理的按键数。 */
     private final AtomicInteger queuedKeys = new AtomicInteger();
@@ -41,6 +50,7 @@ public final class EngineHost {
     private volatile boolean english;
     private volatile boolean learning = true;
     private volatile boolean journal = true;
+    private volatile int fuzzy;
     private int generation;
 
     private EngineHost() {
@@ -122,6 +132,16 @@ public final class EngineHost {
         });
     }
 
+    /** 打开哪些模糊音，按位组合。 */
+    public void setFuzzy(int flags) {
+        fuzzy = flags;
+        executor.execute(() -> {
+            if (handle != 0) {
+                PimeNative.nativeSetFuzzy(handle, flags);
+            }
+        });
+    }
+
     public void setJournal(boolean on) {
         journal = on;
         executor.execute(() -> {
@@ -137,13 +157,32 @@ public final class EngineHost {
         executor.execute(() -> {
             // 引擎没就绪时也要减掉计数，否则以后一直以为后面还有按键。
             boolean more = queuedKeys.decrementAndGet() > 0;
-            EngineReply reply = isReady() ? EngineReply.parse(PimeNative.nativeKey(handle, key, context, more)) : null;
+            EngineReply reply = isReady() ? EngineReply.parse(PimeNative.nativeDraft(handle, key, context, more)) : null;
             deliver(reply, token, callback);
+            // 后面又有按键时这份定稿没人看，直接处理下一个键。
+            if (reply == null || !reply.draft || queuedKeys.get() > 0) {
+                return;
+            }
+            EngineReply settled = EngineReply.parse(PimeNative.nativeSettle(handle));
+            main.post(() -> {
+                if (callback != null && settled != null && token == generation) {
+                    callback.onSettled(settled);
+                }
+            });
         });
     }
 
-    public void select(int index, ReplyCallback callback) {
-        call(engine -> PimeNative.nativeSelect(engine, index), callback);
+    /** 手指按在屏幕边缘的键上、还不知道是不是返回手势时，先把结果算好，抬起时马上能用。 */
+    public void prepare(String key, String context) {
+        executor.execute(() -> {
+            if (isReady() && queuedKeys.get() == 0) {
+                PimeNative.nativePrepare(handle, key, context);
+            }
+        });
+    }
+
+    public void select(int index, String text, ReplyCallback callback) {
+        call(engine -> PimeNative.nativeSelect(engine, index, text), callback);
     }
 
     public void pickSyllable(String syllable, ReplyCallback callback) {
@@ -229,7 +268,7 @@ public final class EngineHost {
         }
         File model = ModelInstaller.modelDir(appContext);
         File history = ModelInstaller.historyFile(appContext);
-        // 手机上 4 个推理线程反而更慢、偶尔卡顿，用 2 个。
+        // 只对 Feather 有效；Songyan 的线程数在 core/build.rs 里定。4 个线程反而更慢、偶尔卡顿，用 2 个。
         int threads = Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors()));
         long opened = PimeNative.nativeOpen(model.getAbsolutePath(), history.getAbsolutePath(), threads);
         if (opened != 0) {
@@ -237,6 +276,7 @@ public final class EngineHost {
             PimeNative.nativeSetEnglish(opened, english);
             PimeNative.nativeSetLearning(opened, learning);
             PimeNative.nativeSetJournal(opened, journal);
+            PimeNative.nativeSetFuzzy(opened, fuzzy);
         }
         handle = opened;
         return opened != 0;

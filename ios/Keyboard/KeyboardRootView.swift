@@ -4,7 +4,8 @@ import UIKit
 protocol KeyboardActions: AnyObject {
     func type(_ key: String)
     func commit(_ text: String)
-    func pickCandidate(_ index: Int)
+    /// 选用户点到的候选，`text` 是他看到的文字。
+    func pickCandidate(_ index: Int, text: String)
     func pickSyllable(_ syllable: String)
     func clearComposing()
     func selectLayout(_ layout: Int)
@@ -31,6 +32,7 @@ final class KeyboardRootView: UIView, KeyBubble {
     static let overlayToolbox = 2
     static let overlayLayouts = 3
     static let overlayExpanded = 4
+    static let overlayStats = 5
 
     static let rowHeight: CGFloat = 51.3
     static let headerHeight: CGFloat = 48
@@ -63,6 +65,8 @@ final class KeyboardRootView: UIView, KeyBubble {
     private(set) var candidates: [Candidate] = []
     private(set) var syllables: [String] = []
     private var highlight = 0
+    /// 手指按在候选栏上时到的定稿，等抬起再换。
+    private var held: Reply?
 
     init(actions: KeyboardActions, switcher: UIInputViewController?, layout: Int) {
         let prefs = Prefs.shared
@@ -171,6 +175,8 @@ final class KeyboardRootView: UIView, KeyBubble {
             next = EmojiPage(root: self)
         } else if kind == KeyboardRootView.overlayExpanded {
             next = ExpandedPage(root: self)
+        } else if kind == KeyboardRootView.overlayStats {
+            next = StatsPage(root: self)
         } else {
             next = ToolboxPage(root: self, layouts: kind == KeyboardRootView.overlayLayouts)
         }
@@ -206,7 +212,28 @@ final class KeyboardRootView: UIView, KeyBubble {
         refreshHeader()
     }
 
+    /// 草稿之后的定稿。手指已经按在候选栏上时先不换，免得点错。
+    func settle(_ reply: Reply) {
+        if header.touched {
+            held = reply
+            return
+        }
+        showReply(reply)
+    }
+
+    /// 手指离开候选栏，补上刚才没换的定稿。
+    func showHeld() {
+        if let held {
+            showReply(held)
+        }
+    }
+
     func showReply(_ reply: Reply) {
+        held = nil
+        // 展开的候选铺满整个面板，草稿不上，等定稿一次换好。
+        if reply.draft && overlayKind == KeyboardRootView.overlayExpanded {
+            return
+        }
         composing = reply.composing
         associating = reply.associating
         // 按样板显示成 ni'hao；已经选定的汉字后面不加撇号。
@@ -224,6 +251,7 @@ final class KeyboardRootView: UIView, KeyBubble {
     }
 
     func showIdle() {
+        held = nil
         composing = false
         associating = false
         preedit = ""

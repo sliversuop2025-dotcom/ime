@@ -58,6 +58,7 @@ pub(crate) fn mobile_json(engine: &Engine, result: &KeyResult) -> Value {
     let mut value = result_json(result);
     value["all"] = engine.all_candidates().iter().map(|c| json!({"text": c.text, "units": c.units, "source": c.source})).collect();
     value["syllables"] = json!(engine.syllables());
+    value["draft"] = json!(engine.drafted());
     value
 }
 
@@ -71,6 +72,25 @@ pub(crate) fn mobile_step(engine: &mut Engine, key: &str, context: Option<&str>,
         Some((key, false)) => engine.handle_queued(key, more),
         None => KeyResult { handled: false, commit: None, snapshot: engine.snapshot() },
     }
+}
+
+/// 和 `mobile_step` 相同，但打字和退格先给草稿，响应里 `draft` 为真时再调用 `Engine::settle_draft`。
+pub(crate) fn mobile_draft(engine: &mut Engine, key: &str, context: Option<&str>, more: bool) -> KeyResult {
+    let Some((typed, false)) = parse_command(key) else { return mobile_step(engine, key, context, more) };
+    if let Some(text) = context {
+        engine.set_context(text);
+    }
+    engine.handle_draft(typed, more)
+}
+
+/// 手指按在屏幕边缘的键上、还不知道是不是返回手势时，先把结果算好。
+#[cfg(target_os = "android")]
+pub(crate) fn mobile_prepare(engine: &mut Engine, key: &str, context: Option<&str>) {
+    let Some((Key::Char(c), false)) = parse_command(key) else { return };
+    if let Some(text) = context {
+        engine.set_context(text);
+    }
+    engine.prepare(c);
 }
 
 fn mobile_respond(engine: *mut Engine, operation: impl FnOnce(&mut Engine) -> KeyResult) -> *mut c_char {
@@ -162,10 +182,28 @@ pub extern "C" fn pime_mobile_key(
     mobile_respond(engine, |engine| mobile_step(engine, cstr(key), ctx, more))
 }
 
-/// 按 `all` 里的序号选词。
+/// 分两步出候选的按键，见 `mobile_draft`。
 #[unsafe(no_mangle)]
-pub extern "C" fn pime_mobile_select(engine: *mut Engine, index: u32) -> *mut c_char {
-    mobile_respond(engine, |engine| engine.select_index(index as usize))
+pub extern "C" fn pime_mobile_draft(
+    engine: *mut Engine,
+    key: *const c_char,
+    context: *const c_char,
+    more: bool,
+) -> *mut c_char {
+    let ctx = if context.is_null() { None } else { Some(cstr(context)) };
+    mobile_respond(engine, |engine| mobile_draft(engine, cstr(key), ctx, more))
+}
+
+/// 草稿之后拿定稿。
+#[unsafe(no_mangle)]
+pub extern "C" fn pime_mobile_settle(engine: *mut Engine) -> *mut c_char {
+    mobile_respond(engine, Engine::settle_draft)
+}
+
+/// 选 `all` 里的一个词。`text` 是用户看到的文字，`index` 是它当时的序号。
+#[unsafe(no_mangle)]
+pub extern "C" fn pime_mobile_select(engine: *mut Engine, index: u32, text: *const c_char) -> *mut c_char {
+    mobile_respond(engine, |engine| engine.select_shown(index as usize, cstr(text)))
 }
 
 /// 九宫格里把开头还没确定的数字认作这个读法。
@@ -233,6 +271,14 @@ pub extern "C" fn pime_clear_context(engine: *mut Engine) {
 pub extern "C" fn pime_clear_history(engine: *mut Engine) {
     if let Some(engine) = unsafe { engine.as_mut() } {
         engine.clear_history();
+    }
+}
+
+/// 打开哪些模糊音，按位组合，0 是全关。每一位的意思见头文件。
+#[unsafe(no_mangle)]
+pub extern "C" fn pime_set_fuzzy(engine: *mut Engine, flags: u32) {
+    if let Some(engine) = unsafe { engine.as_mut() } {
+        engine.set_sounds(flags);
     }
 }
 

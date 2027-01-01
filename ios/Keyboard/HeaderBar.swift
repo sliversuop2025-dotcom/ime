@@ -11,10 +11,17 @@ final class HeaderBar: UIView {
     private let toolbar = CanvasView()
     private let typing = CanvasView()
     private let preedit = Keys.text("", size: 12)
-    private let chipScroll = ButtonScrollView()
+    private let chipScroll = ChipScrollView()
     private let status = Keys.text("", size: 14, color: Theme.textSecondary)
     private var action: FlatButton?
-    private var chips: [UIView] = []
+    /// 候选条里的格子，换候选时复用。前 `bound` 个正在用，其余隐藏。
+    private var chips: [FlatButton] = []
+    private var bound = 0
+    private var values: [String] = []
+    private var highlighted = -1
+    private var pick: (Int) -> Void = { _ in }
+    /// 已经摆好位置的格子总宽。
+    private var chipsWidth: CGFloat = 0
     /// 有拼音时候选靠下给它让位置，纯符号条则上下居中。
     private var stripCentered = false
 
@@ -72,6 +79,8 @@ final class HeaderBar: UIView {
         preedit.textAlignment = .left
         typing.addSubview(preedit)
         typing.addSubview(chipScroll)
+        chipScroll.delegate = self
+        chipScroll.released = { [unowned root] in root.showHeld() }
         typing.arrange = { [unowned self] bounds in
             layoutTyping(bounds)
         }
@@ -84,13 +93,51 @@ final class HeaderBar: UIView {
         let y = stripCentered ? (bounds.height - height) / 2 : bounds.height - height
         chipScroll.frame = CGRect(x: 8, y: y, width: bounds.width - 58, height: height)
         action?.frame = CGRect(x: bounds.width - 50, y: y, width: 50, height: height)
-        var x: CGFloat = 0
-        for chip in chips {
+        placeChips(from: 0)
+        bindMore()
+    }
+
+    /// 从第几个格子开始重新摆位置。
+    private func placeChips(from first: Int) {
+        let height = chipScroll.bounds.height
+        var x = first == 0 ? 0 : chipsWidth
+        for chip in chips[first..<bound] {
             let width = max(44, chip.intrinsicContentSize.width + 20)
             chip.frame = CGRect(x: x, y: 0, width: width, height: height)
             x += width
         }
+        chipsWidth = x
         chipScroll.contentSize = CGSize(width: x, height: height)
+    }
+
+    /// 候选可能有几百个，只放到可见范围外一屏，滑动时再补，每个键才不会卡住界面。
+    private func bindMore() {
+        let first = bound
+        let goal = chipScroll.contentOffset.x + 2 * chipScroll.bounds.width
+        while bound < values.count && chipsWidth < goal {
+            let from = bound
+            bound = min(values.count, bound + 8)
+            for index in from..<bound {
+                if index == chips.count {
+                    let chip = chip(index)
+                    chips.append(chip)
+                    chipScroll.addSubview(chip)
+                }
+                let on = index == highlighted
+                chips[index].color = on ? Theme.key : .clear
+                chips[index].text(values[index], size: 19, color: on ? Theme.accent : Theme.text)
+                chips[index].isHidden = false
+            }
+            placeChips(from: from)
+        }
+        if first == 0 {
+            chips[bound...].forEach { $0.isHidden = true }
+        }
+    }
+
+    /// 手指正按在候选栏上。
+    var touched: Bool {
+        chipScroll.touched
     }
 
     override func layoutSubviews() {
@@ -119,11 +166,10 @@ final class HeaderBar: UIView {
         only(typing)
         stripCentered = false
         preedit.text = spelling
-        setChips(candidates.enumerated().map { index, candidate in
-            chip(candidate.text, highlighted: index == highlight) { [unowned root] in
-                root.actions?.pickCandidate(index)
-            }
-        })
+        let texts = candidates.map(\.text)
+        setChips(texts, highlight: highlight) { [unowned root] index in
+            root.actions?.pickCandidate(index, text: texts[index])
+        }
         if root.associating {
             // 联想占着工具栏的位置，给一个关掉的按钮。
             setAction("xmark", "关闭联想") { [unowned root] in root.actions?.clearComposing() }
@@ -148,17 +194,19 @@ final class HeaderBar: UIView {
         only(typing)
         stripCentered = true
         preedit.text = ""
-        setChips(values.map { value in
-            chip(value, highlighted: false) { [unowned root] in root.actions?.commit(value) }
-        })
+        setChips(values, highlight: -1) { [unowned root] index in root.actions?.commit(values[index]) }
         setAction("xmark", "关闭", tap: close)
     }
 
-    private func setChips(_ next: [UIView]) {
-        chips.forEach { $0.removeFromSuperview() }
-        chips = next
-        chips.forEach { chipScroll.addSubview($0) }
+    private func setChips(_ next: [String], highlight: Int, tap: @escaping (Int) -> Void) {
+        values = next
+        highlighted = highlight
+        pick = tap
+        bound = 0
+        chipsWidth = 0
         chipScroll.contentOffset = .zero
+        // 第一次显示时还没有宽度，等排版时再放。
+        bindMore()
         typing.setNeedsLayout()
     }
 
@@ -176,13 +224,82 @@ final class HeaderBar: UIView {
         typing.setNeedsLayout()
     }
 
-    private func chip(_ text: String, highlighted: Bool, tap: @escaping () -> Void) -> UIView {
+    private func chip(_ index: Int) -> FlatButton {
         let feedback = root.keys.feedback
-        let chip = FlatButton(color: highlighted ? Theme.key : .clear, radius: 7) {
+        return FlatButton(color: .clear, radius: 7) { [unowned self] in
             feedback.press()
-            tap()
+            pick(index)
         }
-        chip.text(text, size: 19, color: highlighted ? Theme.accent : Theme.text)
-        return chip
     }
+}
+
+extension HeaderBar: UIScrollViewDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        bindMore()
+    }
+}
+
+/// 候选条，知道手指是不是正按在上面。
+final class ChipScrollView: ButtonScrollView {
+    private(set) var touched = false
+    private var presses = 0
+    /// 手指离开之后调用，这时点击已经处理完。
+    var released: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let watcher = TouchWatcher { [weak self] down in
+            guard let self else { return }
+            presses += 1
+            if down {
+                touched = true
+                return
+            }
+            // 滚动视图会晚一点才把点击交给按钮，等它处理完再放开。
+            let press = presses
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self, press == presses else { return }
+                touched = false
+                released?()
+            }
+        }
+        addGestureRecognizer(watcher)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+}
+
+/// 只旁观触摸，不参与识别，也不影响按钮和滚动。
+private final class TouchWatcher: UIGestureRecognizer {
+    private let changed: (Bool) -> Void
+
+    init(_ changed: @escaping (Bool) -> Void) {
+        self.changed = changed
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        changed(true)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = .failed
+    }
+
+    override func reset() {
+        super.reset()
+        changed(false)
+    }
+
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
 }

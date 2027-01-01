@@ -18,6 +18,8 @@ struct Reply: Decodable {
     let composing: Bool
     /// 没有预编辑文字，all 是上屏后联想的词。
     let associating: Bool
+    /// 候选还没经过打分模型，定稿随后就到。
+    let draft: Bool
 }
 
 /// 包住 C 接口。引擎不是线程安全的，所有调用都放在同一个队列上，结果回到主线程。
@@ -37,6 +39,7 @@ final class Engine {
     private var queueEnglish = false
     private var queueLearning = true
     private var queueJournal = true
+    private var queueFuzzy = 0
 
     // 只在主线程访问。
     private(set) var isReady = false
@@ -96,6 +99,7 @@ final class Engine {
         pime_set_english(handle, queueEnglish)
         pime_set_learning(handle, queueLearning)
         pime_set_journal(handle, queueJournal)
+        pime_set_fuzzy(handle, UInt32(queueFuzzy))
         return nil
     }
 
@@ -137,10 +141,20 @@ final class Engine {
         }
     }
 
+    /// 打开哪些模糊音，按位组合。
+    func setFuzzy(_ flags: Int) {
+        queue.async {
+            self.queueFuzzy = flags
+            if let handle = self.handle { pime_set_fuzzy(handle, UInt32(flags)) }
+        }
+    }
+
     // MARK: 输入
 
     /// `latest` 为 false 时后面还有按键在处理，界面可以不刷新，但上屏文字不能丢。
-    func key(_ name: String, context: String?, reply: @escaping (Reply?, Bool) -> Void) {
+    /// `reply` 给的是草稿时，算完后再用 `settled` 给一次定稿，只用来刷新界面。
+    func key(_ name: String, context: String?, settled: ((Reply) -> Void)? = nil,
+             reply: @escaping (Reply?, Bool) -> Void) {
         queuedKeys.withLock { $0 += 1 }
         generation += 1
         let token = generation
@@ -149,16 +163,27 @@ final class Engine {
                 count -= 1
                 return count > 0
             }
-            self.deliver(self.step(name, context: context, more: more), token, reply)
+            let first = self.step(name, context: context, more: more, draft: settled != nil)
+            self.deliver(first, token, reply)
+            // 后面又有按键时这份定稿没人看，直接处理下一个键。
+            guard let settled, first?.draft == true, self.queuedKeys.withLock({ $0 }) == 0,
+                  let handle = self.handle, let final = self.decode(pime_mobile_settle(handle)) else { return }
+            DispatchQueue.main.async {
+                if token == self.generation {
+                    settled(final)
+                }
+            }
         }
     }
 
-    func select(_ index: Int, reply: @escaping (Reply?, Bool) -> Void) {
+    /// 选用户点到的词，`text` 是他看到的文字。
+    func select(_ index: Int, text: String, reply: @escaping (Reply?, Bool) -> Void) {
         generation += 1
         let token = generation
         queue.async {
             guard let handle = self.handle else { return }
-            self.deliver(self.decode(pime_mobile_select(handle, UInt32(index))), token, reply)
+            let result = text.withCString { pime_mobile_select(handle, UInt32(index), $0) }
+            self.deliver(self.decode(result), token, reply)
         }
     }
 
@@ -220,13 +245,14 @@ final class Engine {
 
     // MARK: 内部
 
-    private func step(_ name: String, context: String?, more: Bool) -> Reply? {
+    private func step(_ name: String, context: String?, more: Bool, draft: Bool = false) -> Reply? {
         guard let handle else { return nil }
+        let press = draft ? pime_mobile_draft : pime_mobile_key
         let raw: UnsafeMutablePointer<CChar>? = name.withCString { k in
             if let context {
-                return context.withCString { c in pime_mobile_key(handle, k, c, more) }
+                return context.withCString { c in press(handle, k, c, more) }
             }
-            return pime_mobile_key(handle, k, nil, more)
+            return press(handle, k, nil, more)
         }
         return decode(raw)
     }

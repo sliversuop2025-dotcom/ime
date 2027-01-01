@@ -1,6 +1,7 @@
 //! 个人词频与选择学习。只记录用户自己选过的内容，存在本机 SQLite 里，查询全部走内存。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
@@ -9,10 +10,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use rusqlite::Connection;
 
+use crate::backend::UserWord;
+use crate::fuzzy::neighbors;
 use crate::segment::Unit;
 
 const HALF_LIFE_DAYS: f64 = 30.0;
 const MAX_ENTRIES: usize = 50_000;
+/// 参加整句搜索的个人词：几个字，最多多少个。
+const WORD_CHARS: RangeInclusive<usize> = 2..=6;
+const MAX_USER_WORDS: usize = 5000;
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -59,6 +65,8 @@ pub struct History {
     pairs: HashMap<(String, String), f64>,
     /// 按键串 -> 选过的文字。
     inputs: HashMap<String, Vec<Input>>,
+    /// 记录每变一次加一，个人词表靠它知道要不要重建。
+    version: u64,
     writer: Option<Sender<Write>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -124,7 +132,7 @@ fn add_column(conn: &Connection, name: &str, kind: &str) -> Result<()> {
 impl History {
     /// 不落盘的空记录，用于测试或关闭学习。
     pub fn in_memory() -> Self {
-        Self { entries: HashMap::new(), pairs: HashMap::new(), inputs: HashMap::new(), writer: None, thread: None }
+        Self { entries: HashMap::new(), pairs: HashMap::new(), inputs: HashMap::new(), version: 0, writer: None, thread: None }
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -216,7 +224,7 @@ impl History {
                 };
             }
         })?;
-        let mut h = Self { entries, pairs, inputs, writer: Some(tx), thread: Some(thread) };
+        let mut h = Self { entries, pairs, inputs, version: 0, writer: Some(tx), thread: Some(thread) };
         h.evict_if_needed();
         h.evict_inputs();
         Ok(h)
@@ -351,7 +359,8 @@ impl History {
         }
     }
 
-    fn send(&self, w: Write) {
+    fn send(&mut self, w: Write) {
+        self.version += 1;
         if let Some(tx) = &self.writer {
             let _ = tx.send(w);
         }
@@ -500,6 +509,60 @@ impl History {
             .collect();
         out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.text.cmp(&b.0.text)));
         out
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// 能放进整句里用的词：两到六个字、拼音完整，选过两次以上，或者特意选过一次。最常用的在前。
+    pub fn user_words(&self) -> Vec<UserWord> {
+        let now = now_secs();
+        let picked: HashSet<(&str, &str)> =
+            self.inputs.values().flatten().filter(|i| i.picks > 0).map(|i| (i.pinyin.as_str(), i.text.as_str())).collect();
+        // 每次选词后都要重算一遍，先挑出要的再复制文字。
+        let mut found: Vec<(f64, &Entry)> = self
+            .entries
+            .values()
+            .flatten()
+            .filter(|e| e.count >= 2 || picked.contains(&(e.key.as_str(), e.text.as_str())))
+            .filter(|e| WORD_CHARS.contains(&e.text.chars().count()) && !e.key.contains('*'))
+            .map(|e| (decayed(e.weight, e.last_used, now), e))
+            .collect();
+        let better = |a: &(f64, &Entry), b: &(f64, &Entry)| b.0.total_cmp(&a.0).then_with(|| a.1.text.cmp(&b.1.text));
+        if found.len() > MAX_USER_WORDS {
+            found.select_nth_unstable_by(MAX_USER_WORDS, better);
+            found.truncate(MAX_USER_WORDS);
+        }
+        found.sort_unstable_by(better);
+        found
+            .into_iter()
+            .map(|(weight, e)| UserWord {
+                syllables: e.key.split(' ').map(str::to_string).collect(),
+                text: e.text.clone(),
+                weight: weight as f32,
+            })
+            .collect()
+    }
+
+    /// 从打错后改对的记录里数出把哪个键按成了旁边的哪个键：(敲的, 想敲的, 次数)。
+    pub fn slips(&self) -> Vec<(u8, u8, u32)> {
+        let mut found: BTreeMap<(u8, u8), u32> = BTreeMap::new();
+        for input in self.inputs.values().flatten().filter(|i| i.fixes > 0) {
+            let typed: Vec<u8> = input.keys.bytes().filter(|&b| b != b'\'').collect();
+            let wanted: Vec<u8> = input.pinyin.bytes().filter(|&b| b != b' ').collect();
+            if typed.len() != wanted.len() {
+                continue;
+            }
+            let mut differ = typed.iter().zip(&wanted).filter(|(a, b)| a != b);
+            if let (Some((&a, &b)), None) = (differ.next(), differ.next())
+                && b.is_ascii_lowercase()
+                && neighbors(a, b)
+            {
+                *found.entry((a, b)).or_default() += input.fixes;
+            }
+        }
+        found.into_iter().map(|((a, b), n)| (a, b, n)).collect()
     }
 
     pub fn pair_weight(&self, prev: &str, next: &str) -> f64 {

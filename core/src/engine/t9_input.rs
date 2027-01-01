@@ -2,8 +2,6 @@
 //! 音节怎么切、每个数字是哪个字母由语言模型在读音约束下决定。
 //! 同时提供移动端按序号选词的接口。
 
-use std::sync::atomic::Ordering;
-
 use super::{Candidate, Engine, Key, KeyResult, PAIR_READY};
 use crate::history::{Entry, unit_key};
 use crate::lattice::Hit;
@@ -23,7 +21,7 @@ fn spelling(units: &[Unit]) -> String {
 
 fn add(out: &mut Vec<Spelled>, text: &str, units: &[Unit], source: &'static str) {
     if !out.iter().any(|(c, _)| c.text == text) {
-        out.push((Candidate { text: text.to_string(), units: units.len(), source }, units.to_vec()));
+        out.push((Candidate { text: text.to_string(), units: units.len(), source, keys: 0 }, units.to_vec()));
     }
 }
 
@@ -64,8 +62,30 @@ impl Engine {
         self.finish_with(true, commit)
     }
 
+    /// 选用户在屏幕上点到的词。点的时候可能还是草稿，之后顺序变了，所以认文字，`index` 只用来分清同样的字。
+    /// 现在的候选里和草稿里都没有这个词时什么也不选。
+    pub fn select_shown(&mut self, index: usize, text: &str) -> KeyResult {
+        self.flush();
+        let place = |list: &mut dyn Iterator<Item = &Candidate>| {
+            let same: Vec<usize> = list.enumerate().filter(|(_, c)| c.text == text).map(|(i, _)| i).collect();
+            same.iter().copied().find(|&i| i == index).or(same.first().copied())
+        };
+        if let Some(at) = place(&mut self.candidates.iter()) {
+            return self.select_index(at);
+        }
+        let Some(at) = place(&mut self.draft.iter().map(|(c, _)| c)) else {
+            return self.finish_with(true, None);
+        };
+        // 放到末尾再选，记录里看得出它不是现在的首选。
+        let (candidate, units) = self.draft.swap_remove(at);
+        self.candidates.push(candidate);
+        self.spellings.push(units);
+        self.select_index(self.candidates.len() - 1)
+    }
+
     /// 把开头还没确定的数字认作这个读法。
     pub fn pick_syllable(&mut self, syllable: &str) -> KeyResult {
+        self.draft.clear();
         let at = self.first_digit();
         let end = at.map(|at| at + syllable.len());
         if let (Some(at), Some(end)) = (at, end) {
@@ -187,11 +207,9 @@ impl Engine {
     }
 
     pub(super) fn refresh_t9(&mut self) {
-        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.syllables = self.syllable_options();
         let context = self.full_context();
-        let cancel = Some((self.generation.as_ref(), generation));
-        let lattice = self.model.lattice(&context, &self.keys, self.options.width, cancel).unwrap_or_default();
+        let lattice = self.decode(&context);
         let whole = Pattern::new(&self.keys).len();
         let best: Vec<Unit> = lattice.sentences.first().map(|h| h.units.clone()).unwrap_or_default();
         self.units = if best.is_empty() { vec![Unit { kind: 'p', text: self.keys.clone() }] } else { best.clone() };
@@ -234,7 +252,7 @@ impl Engine {
             .into_iter()
             .map(|s| {
                 let n = s.text.chars().count();
-                Hit { text: s.text, units: window[..n.min(window.len())].to_vec(), score: s.score, errors: 0 }
+                Hit { text: s.text, units: window[..n.min(window.len())].to_vec(), score: s.score, errors: 0, keys: 0 }
             })
             .collect();
         for hit in same_reading.iter().chain(&lattice.openings) {
@@ -250,7 +268,7 @@ impl Engine {
             }
         }
         if out.is_empty() {
-            out.push((Candidate { text: self.keys.clone(), units: 0, source: "raw" }, Vec::new()));
+            out.push((Candidate { text: self.keys.clone(), units: 0, source: "raw", keys: 0 }, Vec::new()));
         }
         (self.candidates, self.spellings) = out.into_iter().unzip();
         self.prefer_common_chars();

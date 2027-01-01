@@ -19,6 +19,8 @@ fn main() -> anyhow::Result<()> {
     // 电脑上不推荐下一个词，按实体键盘处理标点。
     let options = EngineOptions { threads, journal, association: false, hardware_keyboard: true, ..Default::default() };
     let mut engine = Engine::open(&model, Some(&history), options)?;
+    // PIME_FUZZY 打开模糊音，数字按位组合，见 core/include/pime.h。
+    engine.set_sounds(std::env::var("PIME_FUZZY").ok().and_then(|s| s.parse().ok()).unwrap_or(0));
     eprintln!("pime-server ready");
     serve(&mut engine)
 }

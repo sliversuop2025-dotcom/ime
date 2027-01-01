@@ -48,6 +48,9 @@ final class ToolboxPage: Page {
         row.add(tile(iconView("face.smiling", selected: false), "表情", selected: false) { [unowned root] in
             root.openOverlay(KeyboardRootView.overlayEmoji)
         }, weight: 1)
+        row.add(tile(iconView("chart.bar", selected: false), "统计", selected: false) { [unowned root] in
+            root.openOverlay(KeyboardRootView.overlayStats)
+        }, weight: 1)
         return row
     }
 

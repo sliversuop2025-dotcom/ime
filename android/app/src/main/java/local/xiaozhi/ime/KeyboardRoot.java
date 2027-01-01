@@ -16,6 +16,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /** 整个键盘面板：顶部栏、按键页、占满面板的浮层和按键气泡。 */
 @SuppressLint("ViewConstructor")
@@ -32,10 +33,12 @@ final class KeyboardRoot extends FrameLayout implements KeyView.Bubble {
     static final int OVERLAY_TOOLBOX = 2;
     static final int OVERLAY_LAYOUTS = 3;
     static final int OVERLAY_EXPANDED = 4;
+    static final int OVERLAY_STATS = 5;
 
     static final float ROW_DP = 51.3f;
     static final float HEADER_DP = 48f;
     private static final float BODY_DP = 210f;
+    private static final Pattern AFTER_HAN = Pattern.compile("(?<=\\p{IsHan})'");
 
     private final KeyboardActions actions;
     private final Palette palette;
@@ -62,6 +65,8 @@ final class KeyboardRoot extends FrameLayout implements KeyView.Bubble {
     private List<EngineCandidate> candidates = Collections.emptyList();
     private List<String> syllables = Collections.emptyList();
     private int highlight;
+    /** 手指按在候选栏上时到的定稿，等抬起再换。 */
+    private EngineReply held;
 
     KeyboardRoot(Context base, KeyboardActions actions, int layout) {
         super(Palette.of(base).context);
@@ -200,6 +205,8 @@ final class KeyboardRoot extends FrameLayout implements KeyView.Bubble {
             next = new EmojiPage(this);
         } else if (kind == OVERLAY_EXPANDED) {
             next = new ExpandedPage(this);
+        } else if (kind == OVERLAY_STATS) {
+            next = new StatsPage(this);
         } else {
             next = new ToolboxPage(this, kind == OVERLAY_LAYOUTS);
         }
@@ -235,11 +242,33 @@ final class KeyboardRoot extends FrameLayout implements KeyView.Bubble {
         refreshHeader();
     }
 
+    /** 草稿之后的定稿。手指已经按在候选栏上时先不换，免得点错。 */
+    void settle(EngineReply reply) {
+        if (header.touched()) {
+            held = reply;
+            return;
+        }
+        showReply(reply);
+    }
+
+    /** 手指离开候选栏，补上刚才没换的定稿。 */
+    void showHeld() {
+        if (held != null) {
+            showReply(held);
+        }
+    }
+
     void showReply(EngineReply reply) {
+        held = null;
+        // 展开的候选铺满整个面板，草稿不上，等定稿一次换好。
+        if (reply.draft && overlayKind == OVERLAY_EXPANDED) {
+            return;
+        }
         composing = reply.composing;
         associating = reply.associating;
         // 按样板显示成 ni'hao；已经选定的汉字后面不加撇号。
-        preedit = StringUtils.defaultString(reply.preedit).replace(' ', '\'').replaceAll("(?<=\\p{IsHan})'", "");
+        preedit = StringUtils.defaultString(reply.preedit).replace(' ', '\'');
+        preedit = AFTER_HAN.matcher(preedit).replaceAll("");
         candidates = reply.all;
         syllables = reply.syllables;
         highlight = reply.highlight;
@@ -252,6 +281,7 @@ final class KeyboardRoot extends FrameLayout implements KeyView.Bubble {
     }
 
     void showIdle() {
+        held = null;
         composing = false;
         associating = false;
         preedit = StringUtils.EMPTY;
